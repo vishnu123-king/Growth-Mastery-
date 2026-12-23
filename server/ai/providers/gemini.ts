@@ -15,6 +15,7 @@ export class GeminiProvider implements LLMProvider {
     this.ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
+        timeout: 18000,
         headers: {
           "User-Agent": "aistudio-build"
         }
@@ -36,12 +37,17 @@ export class GeminiProvider implements LLMProvider {
       config.responseSchema = options.responseSchema;
     }
 
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const response = await this.ai.models.generateContent({
+      const responsePromise = this.ai.models.generateContent({
         model: this.model,
         contents: prompt,
         config: config,
       });
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Gemini generation timed out after 18000ms")), 18000);
+      });
+      const response = await Promise.race([responsePromise, timeoutPromise]);
 
       const text = response.text;
       if (!text) {
@@ -57,6 +63,8 @@ export class GeminiProvider implements LLMProvider {
         console.error("Mock fallback provider failed as well:", fallbackErr);
         throw err;
       }
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 }

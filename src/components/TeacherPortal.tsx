@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from "react";
 import { User, LearningDomain, AssessmentTemplate, StudentAssessmentReport, Question } from "../types";
 import { apiFetch } from "../lib/api";
+import { isAnswerCorrect, resolveCorrectAnswerText } from "../lib/grading";
+import { CourseCreatorModal } from "./CourseCreatorModal";
 import { 
   BookOpen, 
   FileCheck, 
@@ -47,6 +49,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
     description: string;
     domainId: string;
     timeLimitMinutes: number;
+    questionCount: 30 | 50;
     deadline: string;
     proctoringStrict: boolean;
     questions: Question[];
@@ -54,7 +57,8 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
     title: "",
     description: "",
     domainId: "",
-    timeLimitMinutes: 20,
+    timeLimitMinutes: 30,
+    questionCount: 30,
     deadline: "",
     proctoringStrict: true,
     questions: []
@@ -65,6 +69,9 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
 
   // Inspect Student Modal
   const [selectedStudentReport, setSelectedStudentReport] = useState<StudentAssessmentReport | null>(null);
+
+  // Create Course Modal (AI Curriculum Builder)
+  const [showCreateCourseModal, setShowCreateCourseModal] = useState<boolean>(false);
 
   const showNotification = (msg: string, isError = false) => {
     if (isError) setErrorMsg(msg);
@@ -132,7 +139,8 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
         title: "",
         description: "",
         domainId: "",
-        timeLimitMinutes: 20,
+        timeLimitMinutes: 30,
+        questionCount: 30,
         deadline: "",
         proctoringStrict: true,
         questions: []
@@ -236,6 +244,15 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
           >
             <RefreshCw size={13} />
             <span>Sync</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowCreateCourseModal(true)}
+            className="px-4 py-2 bg-[#222222] hover:bg-[#2B2B2B] border border-[#C47C4A]/50 text-[#F3EEE6] rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 cursor-pointer min-h-[40px]"
+          >
+            <Sparkles size={14} className="text-[#C47C4A]" />
+            <span>Create Course (AI)</span>
           </button>
 
           <button
@@ -345,17 +362,48 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
       {/* TAB 2: Courses */}
       {activeTab === 'courses' && (
         <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-[#A8A29E]">
+              Create AI-generated courses from topic lists and apply them across all student cohorts.
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowCreateCourseModal(true)}
+              className="px-4 py-2 bg-[#C47C4A] hover:bg-[#D18958] text-white rounded-lg text-xs font-semibold transition-all inline-flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
+            >
+              <Sparkles size={14} />
+              <span>Generate New Course with AI</span>
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {courses.map(c => (
               <div key={c.id} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3 hover:border-slate-300 shadow-xs transition-colors flex flex-col justify-between">
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="flex items-start justify-between gap-2">
                     <h3 className="font-bold text-slate-900 text-base leading-snug">{c.name}</h3>
                     <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold shrink-0">
-                      Active
+                      {c.appliedToAll ? "Applied to All" : "Active"}
                     </span>
                   </div>
                   <p className="text-slate-500 text-xs line-clamp-3 leading-relaxed">{c.description}</p>
+                  {c.topics && c.topics.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-1">
+                      {c.topics.slice(0, 5).map((topic, tIdx) => (
+                        <span
+                          key={tIdx}
+                          className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-medium"
+                        >
+                          {topic}
+                        </span>
+                      ))}
+                      {c.topics.length > 5 && (
+                        <span className="px-1.5 py-0.5 text-[10px] text-slate-500 font-medium">
+                          +{c.topics.length - 5} more
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
                 
                 <div className="pt-3 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between font-medium">
@@ -621,6 +669,32 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Question Count & Format</label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {([30, 50] as const).map(cnt => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() =>
+                        setNewExam(prev => ({
+                          ...prev,
+                          questionCount: cnt,
+                          timeLimitMinutes: cnt
+                        }))
+                      }
+                      className={`py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                        newExam.questionCount === cnt
+                          ? "bg-emerald-600 text-white border-emerald-600"
+                          : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                      }`}
+                    >
+                      {cnt} Questions (MCQ + Fill-in-Blank)
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Time Limit (Minutes)</label>
@@ -629,7 +703,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
                     min={5}
                     max={180}
                     value={newExam.timeLimitMinutes}
-                    onChange={(e) => setNewExam(prev => ({ ...prev, timeLimitMinutes: parseInt(e.target.value) || 20 }))}
+                    onChange={(e) => setNewExam(prev => ({ ...prev, timeLimitMinutes: parseInt(e.target.value) || 30 }))}
                     className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   />
                 </div>
@@ -744,25 +818,80 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
 
             <div className="space-y-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Topic Competency Breakdown</h4>
-              <div className="space-y-2">
-                {selectedStudentReport.topicBreakdowns.map((t, idx) => (
-                  <div key={idx} className="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between text-xs">
-                    <div>
-                      <span className="font-bold text-slate-900">{t.competencyName}</span>
-                      <div className="text-[11px] text-slate-400">{t.domainName}</div>
+              {(selectedStudentReport.topicBreakdowns || []).length === 0 ? (
+                <p className="text-xs text-slate-400 italic py-2">No topic competency data recorded yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {(selectedStudentReport.topicBreakdowns || []).map((t, idx) => (
+                    <div key={idx} className="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between text-xs">
+                      <div>
+                        <span className="font-bold text-slate-900">{t.competencyName}</span>
+                        <div className="text-[11px] text-slate-400">{t.domainName}</div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold tabular-nums text-slate-800">{t.score}%</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          t.score >= 80 ? "bg-emerald-100 text-emerald-800" : t.score >= 50 ? "bg-blue-100 text-blue-800" : "bg-rose-100 text-rose-800"
+                        }`}>
+                          {t.score >= 80 ? "Proficient" : t.score >= 50 ? "Moderate" : "Needs Focus"}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-3">
-                      <span className="font-bold tabular-nums text-slate-800">{t.score}%</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        t.score >= 80 ? "bg-emerald-100 text-emerald-800" : t.score >= 50 ? "bg-blue-100 text-blue-800" : "bg-rose-100 text-rose-800"
-                      }`}>
-                        {t.score >= 80 ? "Proficient" : t.score >= 50 ? "Moderate" : "Needs Focus"}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
+
+            {(selectedStudentReport.attempts || []).length > 0 && (
+              <div className="space-y-3 pt-2 border-t border-slate-100">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Assessment Answer Review</h4>
+                <div className="space-y-3">
+                  {(selectedStudentReport.attempts || []).slice(0, 3).map(({ assessment }, aIdx) => {
+                    const attemptQuestions = assessment.questions || [];
+                    const attemptAnswers = assessment.answers || {};
+                    const correctCount = attemptQuestions.filter(q => isAnswerCorrect(q, attemptAnswers[q.id])).length;
+
+                    return (
+                      <div key={assessment.id || aIdx} className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900">{assessment.title}</span>
+                          <span className="font-bold text-slate-700 tabular-nums">
+                            {assessment.score ?? 0}% ({correctCount}/{attemptQuestions.length} correct)
+                          </span>
+                        </div>
+                        <div className="space-y-1.5">
+                          {attemptQuestions.map((q, qIdx) => {
+                            const studentAns = (attemptAnswers[q.id] || "").trim();
+                            const correctAns = resolveCorrectAnswerText(q);
+                            const correct = isAnswerCorrect(q, studentAns);
+                            return (
+                              <div key={q.id || qIdx} className="p-2.5 bg-white border border-slate-200 rounded-lg space-y-1">
+                                <div className="flex items-start justify-between gap-2">
+                                  <span className="font-semibold text-slate-800">Q{qIdx + 1}: {q.questionText}</span>
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                                    correct ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
+                                  }`}>
+                                    {correct ? "Correct" : "Incorrect"}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-slate-600">
+                                  Student answer: <span className="font-medium text-slate-900">{studentAns || "(Not answered)"}</span>
+                                </div>
+                                {!correct && (
+                                  <div className="text-[11px] text-emerald-700 font-medium">
+                                    Correct answer: {correctAns}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="flex justify-end pt-3 border-t border-slate-100">
               <button
@@ -776,6 +905,18 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
           </div>
         </div>
       )}
+
+      {/* AI COURSE CREATOR MODAL */}
+      <CourseCreatorModal
+        isOpen={showCreateCourseModal}
+        onClose={() => setShowCreateCourseModal(false)}
+        defaultInstructor={currentUser.name}
+        onCourseCreated={() => {
+          fetchPortalData();
+          if (onRefreshData) onRefreshData();
+        }}
+        onNotify={(msg, isErr) => showNotification(msg, isErr)}
+      />
     </div>
   );
 };

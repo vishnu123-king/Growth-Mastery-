@@ -9,6 +9,7 @@ import {
   Sparkles, 
   FileCheck 
 } from "lucide-react";
+import { isAnswerCorrect, resolveCorrectAnswerText } from "../lib/grading";
 
 interface MaterialQuizFlowProps {
   materials: Material[];
@@ -373,7 +374,7 @@ export const MaterialQuizFlow: React.FC<MaterialQuizFlowProps> = ({
               {attempt.score}%
             </div>
             <p className="text-[#A8A29E] text-xs font-mono">
-              Answered <strong className="text-[#F3EEE6]">{quiz.questions.filter(q => (quizAnswers[q.id] || "").trim().toLowerCase() === (q.correctAnswer || "").trim().toLowerCase()).length}</strong> of <strong className="text-[#F3EEE6]">{quiz.questions.length}</strong> questions correctly.
+              Answered <strong className="text-[#F3EEE6]">{quiz.questions.filter(q => isAnswerCorrect(q, quizAnswers[q.id])).length}</strong> of <strong className="text-[#F3EEE6]">{quiz.questions.length}</strong> questions correctly.
             </p>
           </div>
 
@@ -382,8 +383,8 @@ export const MaterialQuizFlow: React.FC<MaterialQuizFlowProps> = ({
             <h3 className="text-base font-serif font-semibold text-[#F3EEE6]">Question-by-Question Review</h3>
             {quiz.questions.map((q, idx) => {
               const studentAns = (quizAnswers[q.id] || "").trim();
-              const correctAns = (q.correctAnswer || "").trim();
-              const isCorrect = studentAns.toLowerCase() === correctAns.toLowerCase();
+              const correctAns = resolveCorrectAnswerText(q);
+              const isCorrect = isAnswerCorrect(q, studentAns);
 
               return (
                 <div key={q.id} className="p-5 bg-[#1B1B1B] rounded-xl border border-[#2C2C2C] space-y-3">

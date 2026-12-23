@@ -1,11 +1,11 @@
-import React, { useState } from "react";
-import { LearningDomain, AssessmentTemplate, User } from "../types";
-import { Calendar, Clock, Plus, Loader2, ArrowRight, BookOpen, CheckCircle2, Sparkles, AlertCircle } from "lucide-react";
+import React, { useState, useEffect } from "react";
+import { LearningDomain, AssessmentTemplate, User, Competency, LearningResource } from "../types";
+import { Calendar, Clock, Plus, Loader2, ArrowRight, BookOpen, CheckCircle2, Sparkles, AlertCircle, Globe, ExternalLink, RefreshCw } from "lucide-react";
 import { apiFetch } from "../lib/api";
 
 interface StudentCoursesProps {
   courses: LearningDomain[];
-  onStartAssessment: (domainId: string, templateId?: string) => void;
+  onStartAssessment: (domainId: string, templateId?: string, questionCount?: number) => void;
   templates?: AssessmentTemplate[];
   currentUser?: User | null;
   onRefreshData?: () => void;
@@ -19,6 +19,10 @@ export const StudentCourses: React.FC<StudentCoursesProps> = ({
   onRefreshData
 }) => {
   const [selectedCourse, setSelectedCourse] = useState<LearningDomain | null>(courses[0] || null);
+  const [selectedCompetencies, setSelectedCompetencies] = useState<Competency[]>([]);
+  const [courseResources, setCourseResources] = useState<LearningResource[]>([]);
+  const [discoveringResources, setDiscoveringResources] = useState<boolean>(false);
+  const [selectedQuestionCount, setSelectedQuestionCount] = useState<30 | 50>(30);
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
   const [newTrack, setNewTrack] = useState({
     name: "",
@@ -29,9 +33,60 @@ export const StudentCourses: React.FC<StudentCoursesProps> = ({
   const [enrollingId, setEnrollingId] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>("");
 
+  useEffect(() => {
+    if (courses.length === 0) {
+      setSelectedCourse(null);
+      return;
+    }
+    if (!selectedCourse) {
+      setSelectedCourse(courses[0]);
+      return;
+    }
+    const refreshed = courses.find(c => c.id === selectedCourse.id);
+    setSelectedCourse(refreshed || courses[0]);
+  }, [courses]);
+
+  useEffect(() => {
+    if (!selectedCourse?.id) {
+      setSelectedCompetencies([]);
+      setCourseResources([]);
+      return;
+    }
+    setCourseResources(Array.isArray(selectedCourse.resources) ? selectedCourse.resources : []);
+    apiFetch(`/api/v1/domains/${selectedCourse.id}/competencies`)
+      .then(res => (res.ok ? res.json() : []))
+      .then(data => setSelectedCompetencies(Array.isArray(data) ? data : []))
+      .catch(() => setSelectedCompetencies([]));
+
+    apiFetch(`/api/v1/domains/${selectedCourse.id}/resources`)
+      .then(res => (res.ok ? res.json() : []))
+      .then(data => setCourseResources(Array.isArray(data) ? data : []))
+      .catch(() => {});
+  }, [selectedCourse?.id]);
+
   const showStatus = (msg: string) => {
     setStatusMessage(msg);
     setTimeout(() => setStatusMessage(""), 4000);
+  };
+
+  const handleDiscoverResources = async (courseId: string) => {
+    setDiscoveringResources(true);
+    try {
+      const res = await apiFetch(`/api/v1/courses/${courseId}/discover-resources`, {
+        method: "POST"
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to search for free web resources.");
+      }
+      setCourseResources(Array.isArray(data.resources) ? data.resources : []);
+      showStatus(`Found ${data.resources?.length || 0} free online learning resources.`);
+      if (onRefreshData) onRefreshData();
+    } catch (err: any) {
+      showStatus(err?.message || "Could not fetch online learning resources.");
+    } finally {
+      setDiscoveringResources(false);
+    }
   };
 
   const handleCreateCustomTrack = async (e: React.FormEvent) => {
@@ -257,6 +312,87 @@ export const StudentCourses: React.FC<StudentCoursesProps> = ({
                         <span>Completion Target: {selectedCourse.deadline}</span>
                       </div>
                     )}
+
+                    {/* Syllabus Topics & Competency Units */}
+                    {(selectedCourse.syllabusModules?.length || selectedCompetencies.length) > 0 && (
+                      <div className="pt-3 space-y-2">
+                        <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-[#A8A29E]">
+                          Course Syllabus & Included Topics
+                        </h3>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {(selectedCourse.syllabusModules && selectedCourse.syllabusModules.length > 0
+                            ? selectedCourse.syllabusModules.map(m => ({ title: m.topicName, summary: m.summary }))
+                            : selectedCompetencies.map(c => ({ title: c.name, summary: c.description }))
+                          ).map((item, idx) => (
+                            <div
+                              key={idx}
+                              className="p-3 rounded-lg bg-[#222222] border border-[#2C2C2C] space-y-1 text-xs"
+                            >
+                              <div className="font-semibold text-[#F3EEE6]">{item.title}</div>
+                              {item.summary && (
+                                <p className="text-[#A8A29E] text-[11px] leading-relaxed line-clamp-2">
+                                  {item.summary}
+                                </p>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Free Web-Curated Learning Resources */}
+                    <div className="pt-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <h3 className="text-xs font-mono font-semibold uppercase tracking-wider text-[#A8A29E] flex items-center gap-1.5">
+                          <Globe size={13} className="text-[#C47C4A]" />
+                          <span>Free Online Learning Resources ({courseResources.length})</span>
+                        </h3>
+                        <button
+                          type="button"
+                          disabled={discoveringResources}
+                          onClick={() => handleDiscoverResources(selectedCourse.id)}
+                          className="text-xs font-medium text-[#C47C4A] hover:underline inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw size={12} className={discoveringResources ? "animate-spin" : ""} />
+                          <span>{discoveringResources ? "Searching Internet..." : courseResources.length > 0 ? "Refresh Web Resources" : "Find Free Resources"}</span>
+                        </button>
+                      </div>
+
+                      {courseResources.length === 0 ? (
+                        <div className="p-3.5 rounded-lg bg-[#222222] border border-[#2C2C2C] text-xs text-[#A8A29E]">
+                          No web resources linked yet. Click <span className="text-[#F3EEE6] font-medium">Find Free Resources</span> to search the internet for free documentation and tutorials for this course.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {courseResources.map((resItem) => (
+                            <a
+                              key={resItem.id}
+                              href={resItem.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-3 rounded-lg bg-[#222222] border border-[#2C2C2C] hover:border-[#C47C4A]/60 transition-colors space-y-1.5 text-xs group block"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <span className="font-semibold text-[#F3EEE6] group-hover:text-[#C47C4A] leading-snug line-clamp-2">
+                                  {resItem.title}
+                                </span>
+                                <ExternalLink size={12} className="text-[#C47C4A] shrink-0 mt-0.5" />
+                              </div>
+                              <div className="flex items-center gap-2 text-[11px] font-mono text-[#6D927A]">
+                                <span>{resItem.source}</span>
+                                <span className="text-[#444444]" aria-hidden="true">·</span>
+                                <span className="uppercase">{resItem.resourceType}</span>
+                              </div>
+                              {resItem.description && (
+                                <p className="text-[#A8A29E] text-[11px] leading-relaxed line-clamp-2">
+                                  {resItem.description}
+                                </p>
+                              )}
+                            </a>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
                   {/* Primary Next Action State */}
@@ -289,7 +425,7 @@ export const StudentCourses: React.FC<StudentCoursesProps> = ({
                     <div className="space-y-6">
                       {/* Dynamic Diagnostics Banner */}
                       <div className="p-5 rounded-xl bg-[#222222] border border-[#2C2C2C] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <div className="space-y-1">
+                        <div className="space-y-1.5">
                           <div className="text-xs font-mono font-semibold uppercase tracking-wider text-[#C47C4A] flex items-center gap-1.5">
                             <Sparkles size={14} />
                             <span>Adaptive Diagnostics</span>
@@ -298,16 +434,33 @@ export const StudentCourses: React.FC<StudentCoursesProps> = ({
                             Evaluate Concept Mastery
                           </h3>
                           <p className="text-xs text-[#A8A29E] leading-relaxed max-w-md">
-                            Run a topic evaluation to measure competency, surface target gaps, and generate individualized study steps.
+                            Run a mixed Multiple Choice & Fill-in-the-Blank diagnostic evaluation to surface topic gaps and study resources.
                           </p>
+                          <div className="flex items-center gap-2 pt-1">
+                            <span className="text-[11px] font-mono text-[#A8A29E]">Length:</span>
+                            {([30, 50] as const).map((cnt) => (
+                              <button
+                                key={cnt}
+                                type="button"
+                                onClick={() => setSelectedQuestionCount(cnt)}
+                                className={`px-2.5 py-1 rounded-md text-xs font-mono font-semibold cursor-pointer transition-colors ${
+                                  selectedQuestionCount === cnt
+                                    ? "bg-[#C47C4A] text-white"
+                                    : "bg-[#1B1B1B] border border-[#343434] text-[#A8A29E] hover:text-[#F3EEE6]"
+                                }`}
+                              >
+                                {cnt} Qs
+                              </button>
+                            ))}
+                          </div>
                         </div>
                         
                         <button
                           type="button"
-                          onClick={() => onStartAssessment(selectedCourse.id)}
+                          onClick={() => onStartAssessment(selectedCourse.id, undefined, selectedQuestionCount)}
                           className="btn-copper-primary whitespace-nowrap shrink-0 text-xs w-full sm:w-auto"
                         >
-                          <span>Evaluate Concept</span>
+                          <span>Start {selectedQuestionCount}-Q Exam</span>
                           <ArrowRight size={14} />
                         </button>
                       </div>

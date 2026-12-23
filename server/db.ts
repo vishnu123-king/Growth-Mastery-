@@ -21,8 +21,13 @@ import {
   AIGenerationLog,
   AITutorConversation,
   FeatureFlags,
-  StudentAssessmentReport
+  StudentAssessmentReport,
+  CourseSyllabusModule,
+  StudentTutorContext,
+  TutorAssessmentSummary,
+  TutorMissedQuestionSummary
 } from "../src/types";
+import { isAnswerCorrect, resolveCorrectAnswerText } from "../src/lib/grading";
 
 const DB_PATH = path.join(process.cwd(), "db.json");
 
@@ -692,6 +697,23 @@ class Database {
     return this.data.users.find(u => u.email.toLowerCase() === email.toLowerCase());
   }
 
+  private enrollStudentInGlobalCourses(student: User) {
+    if (student.role !== "student") return;
+    if (!student.enrolledCourseIds) student.enrolledCourseIds = [];
+    for (const domain of this.data.domains) {
+      if (domain.appliedToAll && !domain.studentId) {
+        if (!student.enrolledCourseIds.includes(domain.id)) {
+          student.enrolledCourseIds.push(domain.id);
+        }
+        if (!domain.assignedStudentIds) domain.assignedStudentIds = [];
+        if (!domain.assignedStudentIds.includes(student.id)) {
+          domain.assignedStudentIds.push(student.id);
+          domain.enrolledStudentsCount = domain.assignedStudentIds.length;
+        }
+      }
+    }
+  }
+
   public registerUser(email: string, name: string, preferences: string, role: UserRole = "student"): User {
     const existing = this.getUserByEmail(email);
     if (existing) {
@@ -708,6 +730,7 @@ class Database {
       learningPreferences: preferences,
       createdAt: new Date().toISOString()
     };
+    this.enrollStudentInGlobalCourses(newUser);
     this.data.users.push(newUser);
     this.save();
     return newUser;
@@ -728,6 +751,7 @@ class Database {
       passwordHash,
       createdAt: new Date().toISOString()
     };
+    this.enrollStudentInGlobalCourses(newUser);
     this.data.users.push(newUser);
     this.save();
     return newUser;
@@ -762,6 +786,7 @@ class Database {
       learningPreferences: "I prefer interactive assessments.",
       createdAt: new Date().toISOString()
     };
+    this.enrollStudentInGlobalCourses(newUser);
     this.data.users.push(newUser);
     this.save();
     return newUser;
@@ -793,6 +818,7 @@ class Database {
       createdAt: new Date().toISOString(),
       disabled: false
     };
+    this.enrollStudentInGlobalCourses(newUser);
     this.data.users.push(newUser);
     this.save();
     return newUser;
@@ -866,158 +892,285 @@ class Database {
     return this.data.domains.find(d => d.id === id);
   }
 
-  public addDomain(params: { name: string; description: string; deadline?: string; instructor?: string; studentId?: string }): LearningDomain {
+  public addDomain(params: {
+    name: string;
+    description: string;
+    deadline?: string;
+    instructor?: string;
+    instructorId?: string;
+    studentId?: string;
+    topics?: string[];
+    syllabusModules?: CourseSyllabusModule[];
+    applyToAll?: boolean;
+    aiGenerated?: boolean;
+    learningResources?: Array<{
+      title: string;
+      url: string;
+      description: string;
+      source?: string;
+      resourceType?: LearningResource["resourceType"];
+      topicName?: string;
+    }>;
+  }): LearningDomain {
     const id = `domain-${Math.random().toString(36).substr(2, 7)}`;
+    const baseName = params.name.trim();
+    const isAppliedToAll = !params.studentId && Boolean(params.applyToAll);
+
+    const students = this.data.users.filter(u => u.role === "student");
+    const assignedIds = params.studentId
+      ? [params.studentId]
+      : isAppliedToAll
+      ? students.map(s => s.id)
+      : [];
+
+    const rawModules = Array.isArray(params.syllabusModules) ? params.syllabusModules : [];
+    const normalizedTopics: string[] = rawModules.length > 0
+      ? rawModules.map(m => String(m.topicName || "").trim()).filter(Boolean)
+      : Array.isArray(params.topics)
+      ? params.topics.map(t => String(t || "").trim()).filter(Boolean)
+      : [];
+
+    const storedModules: CourseSyllabusModule[] | undefined = rawModules.length > 0
+      ? rawModules.map(m => ({
+          topicName: String(m.topicName || "").trim(),
+          summary: String(m.summary || "").trim(),
+          learningObjectives: Array.isArray(m.learningObjectives) ? m.learningObjectives : []
+        }))
+      : normalizedTopics.length > 0
+      ? normalizedTopics.map(topicName => ({
+          topicName,
+          summary: `Core concepts, practical workflows, and assessment standards for ${topicName} in ${baseName}.`,
+          learningObjectives: [`Understand foundational principles of ${topicName}`]
+        }))
+      : undefined;
+
     const newDomain: LearningDomain = {
       id,
-      name: params.name,
+      name: baseName,
       description: params.description,
       createdAt: new Date().toISOString(),
       deadline: params.deadline || new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
       instructor: params.instructor || "Curriculum Faculty",
+      instructorId: params.instructorId,
       status: "active",
-      enrolledStudentsCount: params.studentId ? 1 : 0,
-      assignedStudentIds: params.studentId ? [params.studentId] : [],
-      studentId: params.studentId
+      enrolledStudentsCount: assignedIds.length,
+      assignedStudentIds: assignedIds,
+      studentId: params.studentId,
+      topics: normalizedTopics.length > 0 ? normalizedTopics : undefined,
+      syllabusModules: storedModules,
+      appliedToAll: isAppliedToAll,
+      aiGenerated: Boolean(params.aiGenerated)
     };
     this.data.domains.push(newDomain);
 
-    // Auto-create standard competencies for this course
-    const baseName = params.name.trim();
-    const comp1: Competency = {
-      id: `comp-${id}-1`,
-      domainId: id,
-      name: `${baseName} Core Fundamentals`,
-      description: `Core concepts, primary syntax, and architectural structure in ${baseName}.`
-    };
-    const comp2: Competency = {
-      id: `comp-${id}-2`,
-      domainId: id,
-      name: `${baseName} Practical Applications`,
-      description: `Hands-on development, implementation patterns, and workflows in ${baseName}.`
-    };
-    const comp3: Competency = {
-      id: `comp-${id}-3`,
-      domainId: id,
-      name: `${baseName} Debugging & Best Practices`,
-      description: `Error handling, performance optimization, and industry standards in ${baseName}.`
-    };
-    this.data.competencies.push(comp1, comp2, comp3);
+    const createdComps: Competency[] = [];
 
-    // Auto-create rich starter diagnostic questions for the course pool
-    const q1: Question = {
-      id: `q-${id}-1`,
-      assessmentId: "",
-      competencyId: comp1.id,
-      questionText: `In ${baseName}, what is the recommended approach for initializing core structures and handling primary inputs?`,
-      questionType: "mcq",
-      options: [
-        `Follow standardized type definitions and validate arguments before execution`,
-        `Rely exclusively on global mutable variables across scopes`,
-        `Disable runtime safety checks and suppression handlers`,
-        `Hardcode environment configurations directly into module declarations`
-      ],
-      correctAnswer: `Follow standardized type definitions and validate arguments before execution`,
-      explanation: `Validating inputs and adhering to standard type patterns ensures robustness and prevents unexpected runtime failures in ${baseName}.`,
-      difficulty: "beginner"
-    };
+    if (rawModules.length > 0) {
+      rawModules.forEach((mod, idx) => {
+        const compId = `comp-${id}-${idx + 1}`;
+        const topicTitle = String(mod.topicName || `Topic ${idx + 1}`).trim();
+        const topicSummary = String(mod.summary || `Master key concepts and hands-on skills in ${topicTitle}.`).trim();
 
-    const q2: Question = {
-      id: `q-${id}-2`,
-      assessmentId: "",
-      competencyId: comp1.id,
-      questionText: `Which of the following best characterizes scope and lifecycle management in ${baseName}?`,
-      questionType: "mcq",
-      options: [
-        `Variables should be scoped as narrowly as practical to avoid unintentional side effects`,
-        `All identifiers must reside in the global root namespace`,
-        `Memory is never released until the host process completely shuts down`,
-        `Lexical scoping is prohibited in modern system standards`
-      ],
-      correctAnswer: `Variables should be scoped as narrowly as practical to avoid unintentional side effects`,
-      explanation: `Restricting scope to the minimum necessary block prevents namespace collisions and promotes modular code.`,
-      difficulty: "beginner"
-    };
+        const comp: Competency = {
+          id: compId,
+          domainId: id,
+          name: topicTitle,
+          description: topicSummary
+        };
+        this.data.competencies.push(comp);
+        createdComps.push(comp);
 
-    const q3: Question = {
-      id: `q-${id}-3`,
-      assessmentId: "",
-      competencyId: comp2.id,
-      questionText: `When implementing a production feature in ${baseName}, what is the best strategy for handling asynchronous operations or external I/O?`,
-      questionType: "mcq",
-      options: [
-        `Utilize structured asynchronous handling with centralized catch/fallback handlers`,
-        `Block the main application thread synchronously until the remote host responds`,
-        `Ignore rejected promises or network connection timeouts entirely`,
-        `Execute network requests inside an infinite synchronous polling loop`
-      ],
-      correctAnswer: `Utilize structured asynchronous handling with centralized catch/fallback handlers`,
-      explanation: `Non-blocking asynchronous operations paired with robust error handling maintain responsiveness and fault tolerance.`,
-      difficulty: "intermediate"
-    };
+        const modQuestions = Array.isArray(mod.questions) && mod.questions.length > 0
+          ? mod.questions
+          : [
+              {
+                questionText: `Which foundational practice best aligns with ${topicTitle} in ${baseName}?`,
+                questionType: "mcq" as const,
+                options: [
+                  `Apply standardized architectural principles and least-privilege validation for ${topicTitle}`,
+                  `Bypass access boundaries and disable configuration verification`,
+                  `Store all runtime credentials in plaintext source code`,
+                  `Avoid monitoring and fault isolation across components`
+                ],
+                correctAnswer: `Apply standardized architectural principles and least-privilege validation for ${topicTitle}`,
+                explanation: `${topicTitle} relies on structured design, least-privilege controls, and consistent validation.`,
+                difficulty: "intermediate" as const
+              }
+            ];
 
-    const q4: Question = {
-      id: `q-${id}-4`,
-      assessmentId: "",
-      competencyId: comp2.id,
-      questionText: `How does modularization benefit software architecture in ${baseName}?`,
-      questionType: "mcq",
-      options: [
-        `It encapsulates specific responsibilities, simplifies testing, and encourages reuse`,
-        `It drastically increases compilation overhead with zero organizational benefits`,
-        `It forces all application logic into a single monolithic script`,
-        `It prevents code maintainers from utilizing third-party libraries`
-      ],
-      correctAnswer: `It encapsulates specific responsibilities, simplifies testing, and encourages reuse`,
-      explanation: `Modular decomposition allows teams to isolate concerns and unit test components independently.`,
-      difficulty: "intermediate"
-    };
+        modQuestions.forEach((q, qIdx) => {
+          const isFillBlank = q.questionType === "fill_blank";
+          const opts = isFillBlank
+            ? []
+            : Array.isArray(q.options) && q.options.length > 0
+            ? q.options
+            : ["Option A", "Option B", "Option C", "Option D"];
+          const resolvedCorrect = isFillBlank
+            ? String(q.correctAnswer || "").trim()
+            : resolveCorrectAnswerText({ options: opts, correctAnswer: q.correctAnswer }) || opts[0];
+          const diff = q.difficulty === "beginner" || q.difficulty === "advanced" ? q.difficulty : "intermediate";
 
-    const q5: Question = {
-      id: `q-${id}-5`,
-      assessmentId: "",
-      competencyId: comp3.id,
-      questionText: `What is the primary objective of automated unit and integration tests in a ${baseName} workflow?`,
-      questionType: "mcq",
-      options: [
-        `To rapidly detect regressions, verify expected behavior, and ensure release quality`,
-        `To replace static documentation and remove the need for version control`,
-        `To intentionally increase build execution latency for compliance audits`,
-        `To obfuscate binary packages before publishing to package registries`
-      ],
-      correctAnswer: `To rapidly detect regressions, verify expected behavior, and ensure release quality`,
-      explanation: `Automated testing gives engineers confidence that changes do not break existing functionality.`,
-      difficulty: "advanced"
-    };
+          this.data.questions.push({
+            id: `q-${id}-${idx + 1}-${qIdx + 1}`,
+            assessmentId: "",
+            competencyId: compId,
+            questionText: q.questionText,
+            questionType: isFillBlank ? "fill_blank" : "mcq",
+            options: opts,
+            correctAnswer: resolvedCorrect,
+            acceptedAnswers: isFillBlank ? q.acceptedAnswers : undefined,
+            explanation: q.explanation || `Covers ${topicTitle} in ${baseName}.`,
+            difficulty: diff
+          });
+        });
+      });
+    } else if (normalizedTopics.length > 0) {
+      normalizedTopics.forEach((topicTitle, idx) => {
+        const compId = `comp-${id}-${idx + 1}`;
+        const comp: Competency = {
+          id: compId,
+          domainId: id,
+          name: topicTitle,
+          description: `Core concepts, applied patterns, and assessment benchmarks for ${topicTitle} in ${baseName}.`
+        };
+        this.data.competencies.push(comp);
+        createdComps.push(comp);
 
-    this.data.questions.push(q1, q2, q3, q4, q5);
+        this.data.questions.push({
+          id: `q-${id}-${idx + 1}-1`,
+          assessmentId: "",
+          competencyId: compId,
+          questionText: `What is a primary engineering best practice when applying ${topicTitle} in ${baseName}?`,
+          questionType: "mcq",
+          options: [
+            `Design modular workflows with clear boundaries, least-privilege controls, and verification`,
+            `Bypass validation checks and store configuration secrets in source files`,
+            `Combine unrelated services into a single unmonitored global routine`,
+            `Disable structured logging and error boundaries in production`
+          ],
+          correctAnswer: `Design modular workflows with clear boundaries, least-privilege controls, and verification`,
+          explanation: `Structured boundaries, security hygiene, and verification are core tenets of ${topicTitle}.`,
+          difficulty: "intermediate"
+        });
+      });
+    } else {
+      // Auto-create standard competencies for this course
+      const comp1: Competency = {
+        id: `comp-${id}-1`,
+        domainId: id,
+        name: `${baseName} Core Fundamentals`,
+        description: `Core concepts, primary syntax, and architectural structure in ${baseName}.`
+      };
+      const comp2: Competency = {
+        id: `comp-${id}-2`,
+        domainId: id,
+        name: `${baseName} Practical Applications`,
+        description: `Hands-on development, implementation patterns, and workflows in ${baseName}.`
+      };
+      const comp3: Competency = {
+        id: `comp-${id}-3`,
+        domainId: id,
+        name: `${baseName} Debugging & Best Practices`,
+        description: `Error handling, performance optimization, and industry standards in ${baseName}.`
+      };
+      this.data.competencies.push(comp1, comp2, comp3);
+      createdComps.push(comp1, comp2, comp3);
 
-    // Auto-create curated learning resources for this course
-    const res1: LearningResource = {
-      id: `res-${id}-1`,
-      domainId: id,
-      competencyId: comp1.id,
-      title: `${baseName}: Official Comprehensive Guide & Documentation`,
-      url: `https://en.wikipedia.org/wiki/${encodeURIComponent(baseName)}`,
-      resourceType: "documentation",
-      source: "Curriculum Repository",
-      description: `In-depth technical walkthrough covering key principles, structure, and foundational techniques for ${baseName}.`,
-      createdAt: new Date().toISOString()
-    };
-    const res2: LearningResource = {
-      id: `res-${id}-2`,
-      domainId: id,
-      competencyId: comp2.id,
-      title: `${baseName}: Practical Production Patterns & Architecture`,
-      url: `https://github.com/topics/${encodeURIComponent(baseName.toLowerCase().replace(/\s+/g, '-'))}`,
-      resourceType: "article",
-      source: "Developer Guides",
-      description: `Explore battle-tested design patterns, modular architecture, and real-world implementation standards in ${baseName}.`,
-      createdAt: new Date().toISOString()
-    };
-    this.data.learningResources.push(res1, res2);
+      // Auto-create rich starter diagnostic questions for the course pool
+      const q1: Question = {
+        id: `q-${id}-1`,
+        assessmentId: "",
+        competencyId: comp1.id,
+        questionText: `In ${baseName}, what is the recommended approach for initializing core structures and handling primary inputs?`,
+        questionType: "mcq",
+        options: [
+          `Follow standardized type definitions and validate arguments before execution`,
+          `Rely exclusively on global mutable variables across scopes`,
+          `Disable runtime safety checks and suppression handlers`,
+          `Hardcode environment configurations directly into module declarations`
+        ],
+        correctAnswer: `Follow standardized type definitions and validate arguments before execution`,
+        explanation: `Validating inputs and adhering to standard type patterns ensures robustness and prevents unexpected runtime failures in ${baseName}.`,
+        difficulty: "beginner"
+      };
 
-    // If a student created it, enroll them immediately
+      const q2: Question = {
+        id: `q-${id}-2`,
+        assessmentId: "",
+        competencyId: comp1.id,
+        questionText: `Which of the following best characterizes scope and lifecycle management in ${baseName}?`,
+        questionType: "mcq",
+        options: [
+          `Variables should be scoped as narrowly as practical to avoid unintentional side effects`,
+          `All identifiers must reside in the global root namespace`,
+          `Memory is never released until the host process completely shuts down`,
+          `Lexical scoping is prohibited in modern system standards`
+        ],
+        correctAnswer: `Variables should be scoped as narrowly as practical to avoid unintentional side effects`,
+        explanation: `Restricting scope to the minimum necessary block prevents namespace collisions and promotes modular code.`,
+        difficulty: "beginner"
+      };
+
+      const q3: Question = {
+        id: `q-${id}-3`,
+        assessmentId: "",
+        competencyId: comp2.id,
+        questionText: `When implementing a production feature in ${baseName}, what is the best strategy for handling asynchronous operations or external I/O?`,
+        questionType: "mcq",
+        options: [
+          `Utilize structured asynchronous handling with centralized catch/fallback handlers`,
+          `Block the main application thread synchronously until the remote host responds`,
+          `Ignore rejected promises or network connection timeouts entirely`,
+          `Execute network requests inside an infinite synchronous polling loop`
+        ],
+        correctAnswer: `Utilize structured asynchronous handling with centralized catch/fallback handlers`,
+        explanation: `Non-blocking asynchronous operations paired with robust error handling maintain responsiveness and fault tolerance.`,
+        difficulty: "intermediate"
+      };
+
+      const q4: Question = {
+        id: `q-${id}-4`,
+        assessmentId: "",
+        competencyId: comp2.id,
+        questionText: `How does modularization benefit software architecture in ${baseName}?`,
+        questionType: "mcq",
+        options: [
+          `It encapsulates specific responsibilities, simplifies testing, and encourages reuse`,
+          `It drastically increases compilation overhead with zero organizational benefits`,
+          `It forces all application logic into a single monolithic script`,
+          `It prevents code maintainers from utilizing third-party libraries`
+        ],
+        correctAnswer: `It encapsulates specific responsibilities, simplifies testing, and encourages reuse`,
+        explanation: `Modular decomposition allows teams to isolate concerns and unit test components independently.`,
+        difficulty: "intermediate"
+      };
+
+      const q5: Question = {
+        id: `q-${id}-5`,
+        assessmentId: "",
+        competencyId: comp3.id,
+        questionText: `What is the primary objective of automated unit and integration tests in a ${baseName} workflow?`,
+        questionType: "mcq",
+        options: [
+          `To rapidly detect regressions, verify expected behavior, and ensure release quality`,
+          `To replace static documentation and remove the need for version control`,
+          `To intentionally increase build execution latency for compliance audits`,
+          `To obfuscate binary packages before publishing to package registries`
+        ],
+        correctAnswer: `To rapidly detect regressions, verify expected behavior, and ensure release quality`,
+        explanation: `Automated testing gives engineers confidence that changes do not break existing functionality.`,
+        difficulty: "advanced"
+      };
+
+      this.data.questions.push(q1, q2, q3, q4, q5);
+    }
+
+    // Store real internet-discovered learning resources if supplied
+    if (Array.isArray(params.learningResources) && params.learningResources.length > 0) {
+      this.saveDomainResources(id, params.learningResources);
+    }
+
+    // Enroll target students
     if (params.studentId) {
       const student = this.getUserById(params.studentId);
       if (student) {
@@ -1026,6 +1179,13 @@ class Database {
           student.enrolledCourseIds.push(id);
         }
       }
+    } else if (isAppliedToAll) {
+      students.forEach(student => {
+        if (!student.enrolledCourseIds) student.enrolledCourseIds = [];
+        if (!student.enrolledCourseIds.includes(id)) {
+          student.enrolledCourseIds.push(id);
+        }
+      });
     }
 
     this.save();
@@ -1121,6 +1281,471 @@ class Database {
     return newQuestion;
   }
 
+  // ==================== LEARNING RESOURCES ====================
+
+  public getResourcesByDomain(domainId: string): LearningResource[] {
+    return (this.data.learningResources || []).filter(r => r.domainId === domainId);
+  }
+
+  public saveDomainResources(
+    domainId: string,
+    resources: Array<{
+      title: string;
+      url: string;
+      description: string;
+      source?: string;
+      resourceType?: LearningResource["resourceType"];
+      topicName?: string;
+    }>,
+    replaceExisting = false
+  ): LearningResource[] {
+    const comps = this.getCompetenciesByDomain(domainId);
+    const defaultCompId = comps[0]?.id || "comp-core";
+
+    if (replaceExisting) {
+      this.data.learningResources = this.data.learningResources.filter(r => r.domainId !== domainId);
+    } else {
+      // Remove any legacy synthetic wikipedia/github topic links when replacing with live web resources
+      this.data.learningResources = this.data.learningResources.filter(
+        r =>
+          r.domainId !== domainId ||
+          (!r.url.includes("en.wikipedia.org/wiki/") && !r.url.includes("github.com/topics/"))
+      );
+    }
+
+    const existingUrls = new Set(
+      this.data.learningResources.filter(r => r.domainId === domainId).map(r => r.url.trim())
+    );
+
+    const added: LearningResource[] = [];
+
+    resources.forEach((res, idx) => {
+      const cleanUrl = String(res.url || "").trim();
+      if (!cleanUrl || existingUrls.has(cleanUrl)) return;
+      existingUrls.add(cleanUrl);
+
+      const topicLower = String(res.topicName || "").toLowerCase();
+      const matchedComp =
+        comps.find(c => c.name.toLowerCase() === topicLower) ||
+        comps.find(
+          c =>
+            topicLower &&
+            (c.name.toLowerCase().includes(topicLower) || topicLower.includes(c.name.toLowerCase()))
+        ) ||
+        comps[idx % Math.max(comps.length, 1)];
+
+      const record: LearningResource = {
+        id: `res-${domainId}-${Math.random().toString(36).substr(2, 7)}-${idx + 1}`,
+        domainId,
+        competencyId: matchedComp?.id || defaultCompId,
+        title: String(res.title || "Free Online Learning Resource").trim(),
+        description: String(res.description || "").trim(),
+        resourceType: res.resourceType || "article",
+        source: String(res.source || "Web Resource").trim(),
+        url: cleanUrl,
+        createdAt: new Date().toISOString()
+      };
+
+      this.data.learningResources.push(record);
+      added.push(record);
+    });
+
+    this.save();
+    return this.getResourcesByDomain(domainId);
+  }
+
+  // ==================== QUESTION ASSEMBLY (30 / 50 + FILL IN THE BLANK) ====================
+
+  public buildDomainQuestionSet(
+    domainId: string,
+    targetCount = 30,
+    seedQuestions?: Question[]
+  ): Question[] {
+    const safeTarget = Math.min(Math.max(Number(targetCount) || 30, 5), 50);
+    const domain = this.getDomainById(domainId);
+    const domainName = domain?.name || "Curriculum Track";
+    const comps = this.getCompetenciesByDomain(domainId);
+    const effectiveComps =
+      comps.length > 0
+        ? comps
+        : [{ id: "comp-core", domainId, name: domainName, description: domain?.description || "" }];
+
+    const result: Question[] = [];
+    const seenTexts = new Set<string>();
+
+    const pushUnique = (q: Question) => {
+      const key = String(q.questionText || "").trim().toLowerCase();
+      if (!key || seenTexts.has(key)) return;
+      seenTexts.add(key);
+      result.push({
+        ...q,
+        questionType: q.questionType === "fill_blank" ? "fill_blank" : "mcq",
+        options: q.questionType === "fill_blank" ? [] : Array.isArray(q.options) ? q.options : [],
+        correctAnswer:
+          q.questionType === "fill_blank"
+            ? String(q.correctAnswer || "").trim()
+            : resolveCorrectAnswerText(q) || q.correctAnswer || ""
+      });
+    };
+
+    // 1. Add custom/AI-generated seed questions first if provided
+    if (Array.isArray(seedQuestions)) {
+      seedQuestions.forEach(pushUnique);
+    }
+
+    // 2. Pull remaining questions from domain pool
+    if (result.length < safeTarget) {
+      const pool = [...this.getQuestionsForDomain(domainId)].sort(() => 0.5 - Math.random());
+      for (const q of pool) {
+        if (result.length >= safeTarget) break;
+        pushUnique(q);
+      }
+    }
+
+    // 3. Ensure at least ~20% fill-in-the-blank questions + pad to exact targetCount
+    const desiredFillBlankCount = Math.max(2, Math.round(safeTarget * 0.2));
+    let currentFillBlankCount = result.filter(q => q.questionType === "fill_blank").length;
+
+    const fillBlankBank = [
+      {
+        makeText: (comp: string) =>
+          `In ${comp} (${domainName}), granting users or services only the minimum permissions required is the principle of _____ privilege.`,
+        correctAnswer: "least",
+        acceptedAnswers: ["least", "least privilege"],
+        explanation: (comp: string) => `The principle of least privilege limits access rights in ${comp} to reduce risk exposure.`,
+        difficulty: "beginner" as const
+      },
+      {
+        makeText: (comp: string) =>
+          `Before processing user-supplied data in ${comp}, applications should enforce input _____ to prevent malformed payloads.`,
+        correctAnswer: "validation",
+        acceptedAnswers: ["validation", "sanitization", "verification"],
+        explanation: (comp: string) => `Input validation verifies format, type, and bounds before execution in ${comp}.`,
+        difficulty: "beginner" as const
+      },
+      {
+        makeText: (comp: string) =>
+          `Splitting ${comp} into small, independent, reusable components with clear interfaces is called _____.`,
+        correctAnswer: "modularization",
+        acceptedAnswers: ["modularization", "modularity", "decomposition"],
+        explanation: (_comp: string) => `Modularization improves testability, isolation, and maintainability across ${domainName}.`,
+        difficulty: "beginner" as const
+      },
+      {
+        makeText: (comp: string) =>
+          `To verify individual functions or components in ${comp} automatically after changes, engineers write _____ tests.`,
+        correctAnswer: "unit",
+        acceptedAnswers: ["unit", "automated", "regression"],
+        explanation: (comp: string) => `Unit tests check discrete units of ${comp} logic rapidly and catch regressions early.`,
+        difficulty: "intermediate" as const
+      },
+      {
+        makeText: (comp: string) =>
+          `Verifying who a user or service is before evaluating access permissions separates authentication from _____.`,
+        correctAnswer: "authorization",
+        acceptedAnswers: ["authorization", "access control"],
+        explanation: (comp: string) => `Authentication confirms identity, whereas authorization checks what actions ${comp} permits.`,
+        difficulty: "intermediate" as const
+      },
+      {
+        makeText: (comp: string) =>
+          `Storing configuration secrets in environment variables instead of source code prevents accidental credential _____.`,
+        correctAnswer: "exposure",
+        acceptedAnswers: ["exposure", "leakage", "leaks"],
+        explanation: (comp: string) => `Keeping secrets out of version control protects ${comp} environments from compromise.`,
+        difficulty: "intermediate" as const
+      },
+      {
+        makeText: (comp: string) =>
+          `In high-traffic ${comp} workflows, caching frequently accessed data in memory helps reduce response _____.`,
+        correctAnswer: "latency",
+        acceptedAnswers: ["latency", "delay"],
+        explanation: (_comp: string) => `Caching cuts redundant roundtrips and lowers latency for ${domainName} workloads.`,
+        difficulty: "intermediate" as const
+      },
+      {
+        makeText: (comp: string) =>
+          `Pinning dependency versions with a lockfile guarantees reproducible _____ across development and production environments.`,
+        correctAnswer: "builds",
+        acceptedAnswers: ["builds", "deployments", "environments"],
+        explanation: (comp: string) => `Deterministic lockfiles prevent dependency drift in ${comp}.`,
+        difficulty: "intermediate" as const
+      },
+      {
+        makeText: (comp: string) =>
+          `Distributing incoming requests across multiple healthy backend instances in ${comp} is known as load _____.`,
+        correctAnswer: "balancing",
+        acceptedAnswers: ["balancing", "load balancing"],
+        explanation: (_comp: string) => `Load balancing removes single points of failure and scales ${domainName} capacity.`,
+        difficulty: "advanced" as const
+      },
+      {
+        makeText: (comp: string) =>
+          `Capturing structured events, metrics, and error traces in production ${comp} systems provides operational _____.`,
+        correctAnswer: "observability",
+        acceptedAnswers: ["observability", "monitoring", "logging"],
+        explanation: (comp: string) => `Observability makes internal ${comp} runtime behavior inspectable during incidents.`,
+        difficulty: "advanced" as const
+      },
+      {
+        makeText: (comp: string) =>
+          `Handling external I/O without blocking the main execution thread relies on _____ execution.`,
+        correctAnswer: "asynchronous",
+        acceptedAnswers: ["asynchronous", "async", "non-blocking"],
+        explanation: (comp: string) => `Asynchronous I/O keeps ${comp} responsive while waiting on network or storage operations.`,
+        difficulty: "advanced" as const
+      },
+      {
+        makeText: (comp: string) =>
+          `Designing retry logic so repeated identical requests produce the same state in ${comp} ensures _____.`,
+        correctAnswer: "idempotency",
+        acceptedAnswers: ["idempotency", "idempotence"],
+        explanation: (_comp: string) => `Idempotent operations allow safe retries across distributed ${domainName} workflows.`,
+        difficulty: "advanced" as const
+      }
+    ];
+
+    const mcqScenarios = [
+      {
+        topicTag: "Error Handling",
+        prompt: (comp: string) =>
+          `When an unexpected runtime failure occurs in ${comp} within ${domainName}, which handling strategy is most resilient?`,
+        correct: `Log structured diagnostic context, contain the failure boundary, and return a clear fallback response`,
+        distractors: [
+          `Suppress the exception silently and continue mutating shared state`,
+          `Expose raw stack traces and internal database credentials to end users`,
+          `Terminate the entire host process without recording diagnostics`
+        ],
+        explanation: (comp: string) => `Structured error boundaries preserve system stability and speed up root-cause debugging in ${comp}.`,
+        difficulty: "intermediate" as const
+      },
+      {
+        topicTag: "Access Security",
+        prompt: (comp: string) =>
+          `Which access control practice best protects sensitive ${comp} resources in ${domainName}?`,
+        correct: `Enforce role-based permissions, short-lived tokens, and server-side policy verification`,
+        distractors: [
+          `Rely solely on client-side UI hiding without backend authorization checks`,
+          `Share a single root administrator credential across all developers and services`,
+          `Disable transport encryption on internal service endpoints`
+        ],
+        explanation: (_comp: string) => `Server-side authorization and scoped credentials enforce security guarantees consistently.`,
+        difficulty: "intermediate" as const
+      },
+      {
+        topicTag: "Testing Strategy",
+        prompt: (comp: string) =>
+          `How should automated tests be structured when validating new changes in ${comp}?`,
+        correct: `Combine isolated unit checks for core logic with integration tests verifying real boundary contracts`,
+        distractors: [
+          `Skip automated tests completely and verify only through ad-hoc manual clicks in production`,
+          `Mock out the unit under test itself so every assertion passes unconditionally`,
+          `Run tests once at project creation and disable them prior to releases`
+        ],
+        explanation: (comp: string) => `Layered unit and integration testing validates both internal correctness and component interactions in ${comp}.`,
+        difficulty: "beginner" as const
+      },
+      {
+        topicTag: "Scalability",
+        prompt: (comp: string) =>
+          `What design choice best prevents bottlenecks as ${comp} workloads grow in ${domainName}?`,
+        correct: `Keep compute components stateless, index critical queries, and offload heavy tasks asynchronously`,
+        distractors: [
+          `Store all user session state strictly in a single local process memory array`,
+          `Execute full-table scans on every incoming request loop`,
+          `Synchronous sleep-wait inside critical request handlers`
+        ],
+        explanation: (comp: string) => `Stateless workers and asynchronous processing allow ${comp} to scale horizontally under load.`,
+        difficulty: "advanced" as const
+      },
+      {
+        topicTag: "Maintainability",
+        prompt: (comp: string) =>
+          `Which code organization rule improves long-term maintainability across ${comp} modules?`,
+        correct: `Define clear single-responsibility interfaces with explicit types and minimal coupling`,
+        distractors: [
+          `Merge unrelated configuration, UI markup, and storage logic into a single monolithic file`,
+          `Use cryptic single-letter identifiers and implicit global side effects`,
+          `Duplicate validation logic across every endpoint rather than reusing a shared helper`
+        ],
+        explanation: (comp: string) => `Clear boundaries and shared contracts reduce regression risk when evolving ${comp}.`,
+        difficulty: "beginner" as const
+      },
+      {
+        topicTag: "Observability",
+        prompt: (comp: string) =>
+          `Which telemetry signal is most helpful for pinpointing latency regressions in ${comp}?`,
+        correct: `Structured request timing metrics paired with correlation IDs across service boundaries`,
+        distractors: [
+          `Unstructured console print statements without timestamps or request identifiers`,
+          `Deleting historical logs daily before inspecting error rates`,
+          `Measuring only disk free space once per month`
+        ],
+        explanation: (comp: string) => `Correlated timing metrics trace bottlenecks directly to the slow operation inside ${comp}.`,
+        difficulty: "intermediate" as const
+      },
+      {
+        topicTag: "Configuration",
+        prompt: (comp: string) =>
+          `How should environment-specific settings (API endpoints, secrets, timeouts) be managed in ${comp}?`,
+        correct: `Inject validated configuration via environment variables or dedicated secret managers per environment`,
+        distractors: [
+          `Commit production API keys directly into public repository source files`,
+          `Hardcode localhost URLs throughout core application modules`,
+          `Prompt end users to type server secrets manually in the browser UI`
+        ],
+        explanation: (_comp: string) => `Externalized configuration cleanly separates code from environment deployment details.`,
+        difficulty: "beginner" as const
+      },
+      {
+        topicTag: "Data Integrity",
+        prompt: (comp: string) =>
+          `When updating related records in ${comp}, how do you prevent partial or inconsistent state on failure?`,
+        correct: `Wrap interdependent writes inside atomic transactions with rollback on error`,
+        distractors: [
+          `Perform uncoordinated sequential writes and ignore intermediate network errors`,
+          `Overwrite records without concurrency or schema validation checks`,
+          `Defer all persistence strictly to browser volatile memory`
+        ],
+        explanation: (_comp: string) => `Atomic transactions guarantee either all dependent updates succeed together or none persist.`,
+        difficulty: "advanced" as const
+      },
+      {
+        topicTag: "API Contracts",
+        prompt: (comp: string) =>
+          `What is the primary purpose of schema validation at ${comp} service boundaries?`,
+        correct: `Reject malformed inputs early with predictable error codes before corrupting downstream logic`,
+        distractors: [
+          `Silently coerce invalid payloads into random default values`,
+          `Increase payload size artificially for network inspection`,
+          `Bypass authentication middleware for malformed JSON requests`
+        ],
+        explanation: (_comp: string) => `Early schema validation protects business logic and gives callers actionable error messages.`,
+        difficulty: "intermediate" as const
+      },
+      {
+        topicTag: "Fault Tolerance",
+        prompt: (comp: string) =>
+          `When calling an external dependency from ${comp}, why should requests define explicit timeouts and backoff retries?`,
+        correct: `To prevent hung upstream connections from exhausting worker resources and cascading failures`,
+        distractors: [
+          `To force connections to stay open indefinitely until server memory fills`,
+          `To retry failed requests in a tight zero-delay infinite loop`,
+          `To disable TLS certificate checks on slow networks`
+        ],
+        explanation: (_comp: string) => `Bounded timeouts and exponential backoff protect ${domainName} services from cascading outages.`,
+        difficulty: "advanced" as const
+      },
+      {
+        topicTag: "Deployment",
+        prompt: (comp: string) =>
+          `What advantage does CI/CD automation provide when shipping ${comp} updates in ${domainName}?`,
+        correct: `Runs linting, type checks, tests, and reproducible builds consistently before deployment`,
+        distractors: [
+          `Allows unreviewed edits directly on live production servers`,
+          `Eliminates version control history to save storage`,
+          `Disables rollback capabilities once deployed`
+        ],
+        explanation: (_comp: string) => `Automated pipelines catch issues before release and standardize deployments.`,
+        difficulty: "beginner" as const
+      },
+      {
+        topicTag: "Performance",
+        prompt: (comp: string) =>
+          `Which optimization approach should be taken first when improving performance in ${comp}?`,
+        correct: `Profile real bottlenecks first, eliminate redundant work/N+1 queries, then verify improvements`,
+        distractors: [
+          `Rewrite stable readable code in assembly before measuring runtime behavior`,
+          `Disable all safety validations and logging to shave microseconds blindly`,
+          `Cache mutable user-specific authorization failures globally across all users`
+        ],
+        explanation: (comp: string) => `Profiling before optimizing focuses engineering effort on measurable bottlenecks in ${comp}.`,
+        difficulty: "intermediate" as const
+      },
+      {
+        topicTag: "Architecture",
+        prompt: (comp: string) =>
+          `In ${comp}, why is decoupling business rules from presentation or transport layers recommended?`,
+        correct: `Core domain logic remains testable and reusable regardless of UI or API delivery changes`,
+        distractors: [
+          `It forces database SQL queries to run directly inside frontend button handlers`,
+          `It prevents sharing types between validation and persistence layers`,
+          `It requires duplicating business logic across every client view`
+        ],
+        explanation: (_comp: string) => `Decoupling domain rules keeps ${domainName} architectures clean and adaptable.`,
+        difficulty: "intermediate" as const
+      },
+      {
+        topicTag: "Lifecycle",
+        prompt: (comp: string) =>
+          `How should deprecated interfaces or features be retired safely in ${comp}?`,
+        correct: `Version endpoints, communicate deprecation notices with migration paths, and monitor remaining usage`,
+        distractors: [
+          `Delete active endpoints immediately with zero notice to consumers`,
+          `Leave conflicting undocumented behaviors active forever under the same route`,
+          `Return HTTP 200 OK with empty payloads for removed operations`
+        ],
+        explanation: (comp: string) => `Graceful deprecation protects active integrations during ${comp} upgrades.`,
+        difficulty: "advanced" as const
+      }
+    ];
+
+    // Add missing fill-in-the-blank items first so every 30/50 assessment has mixed question types
+    let bankIdx = 0;
+    while (currentFillBlankCount < desiredFillBlankCount && result.length < safeTarget && bankIdx < fillBlankBank.length * 4) {
+      const template = fillBlankBank[bankIdx % fillBlankBank.length];
+      const comp = effectiveComps[bankIdx % effectiveComps.length];
+      const questionText = template.makeText(comp.name);
+      const beforeLen = result.length;
+
+      pushUnique({
+        id: `q-fb-${domainId}-${bankIdx + 1}-${Math.random().toString(36).substr(2, 5)}`,
+        assessmentId: "",
+        competencyId: comp.id,
+        questionText,
+        questionType: "fill_blank",
+        options: [],
+        correctAnswer: template.correctAnswer,
+        acceptedAnswers: template.acceptedAnswers,
+        explanation: template.explanation(comp.name),
+        difficulty: template.difficulty
+      });
+
+      if (result.length > beforeLen) {
+        currentFillBlankCount++;
+      }
+      bankIdx++;
+    }
+
+    // Pad remaining slots up to safeTarget with competency-tailored MCQs
+    let mcqIdx = 0;
+    while (result.length < safeTarget && mcqIdx < mcqScenarios.length * Math.max(effectiveComps.length, 2) + 30) {
+      const scenario = mcqScenarios[mcqIdx % mcqScenarios.length];
+      const comp = effectiveComps[Math.floor(mcqIdx / mcqScenarios.length) % effectiveComps.length];
+      const variantRound = Math.floor(mcqIdx / (mcqScenarios.length * effectiveComps.length));
+      const suffix = variantRound > 0 ? ` (Scenario ${variantRound + 1})` : "";
+      const options = [scenario.correct, ...scenario.distractors];
+      // Deterministic rotation so correct answer isn't always first option
+      const shift = (mcqIdx + effectiveComps.length) % options.length;
+      const rotatedOptions = [...options.slice(shift), ...options.slice(0, shift)];
+
+      pushUnique({
+        id: `q-mcq-${domainId}-${mcqIdx + 1}-${Math.random().toString(36).substr(2, 5)}`,
+        assessmentId: "",
+        competencyId: comp.id,
+        questionText: `${scenario.prompt(comp.name)}${suffix}`,
+        questionType: "mcq",
+        options: rotatedOptions,
+        correctAnswer: scenario.correct,
+        explanation: scenario.explanation(comp.name),
+        difficulty: scenario.difficulty
+      });
+      mcqIdx++;
+    }
+
+    return result.slice(0, safeTarget);
+  }
+
   // ==================== ASSESSMENT TEMPLATES (TEACHER/ADMIN) ====================
 
   public getAssessmentTemplates(): AssessmentTemplate[] {
@@ -1138,18 +1763,42 @@ class Database {
     timeLimitMinutes: number;
     deadline?: string;
     proctoringStrict?: boolean;
-    questions: Question[];
+    questions?: Question[];
+    questionCount?: number;
     createdBy?: string;
   }): AssessmentTemplate {
+    const requestedCount = [30, 50].includes(Number(params.questionCount))
+      ? Number(params.questionCount)
+      : Array.isArray(params.questions) && params.questions.length > 0
+      ? params.questions.length
+      : 30;
+
+    const rawQuestions = this.buildDomainQuestionSet(
+      params.domainId,
+      requestedCount,
+      Array.isArray(params.questions) && params.questions.length > 0 ? params.questions : undefined
+    );
+
+    const normalizedQuestions: Question[] = rawQuestions.map((q, idx) => ({
+      ...q,
+      id: q.id || `q-tmpl-${Math.random().toString(36).substr(2, 8)}-${idx}`,
+      questionType: q.questionType === "fill_blank" ? "fill_blank" : "mcq",
+      options: q.questionType === "fill_blank" ? [] : q.options || [],
+      correctAnswer:
+        q.questionType === "fill_blank"
+          ? String(q.correctAnswer || "").trim()
+          : resolveCorrectAnswerText(q) || q.correctAnswer || ""
+    }));
+
     const template: AssessmentTemplate = {
       id: `template-${Math.random().toString(36).substr(2, 8)}`,
       domainId: params.domainId,
       title: params.title,
       description: params.description,
-      timeLimitMinutes: params.timeLimitMinutes || 15,
+      timeLimitMinutes: params.timeLimitMinutes || (normalizedQuestions.length >= 50 ? 50 : 30),
       deadline: params.deadline || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
       proctoringStrict: params.proctoringStrict ?? true,
-      questions: params.questions,
+      questions: normalizedQuestions,
       createdBy: params.createdBy || "Administrator",
       createdAt: new Date().toISOString(),
       isPublished: true
@@ -1215,7 +1864,8 @@ class Database {
     customQuestions?: Question[], 
     templateId?: string,
     timeLimitMinutes?: number,
-    deadline?: string
+    deadline?: string,
+    questionCount?: number
   ): Assessment {
     let selectedQuestions: Question[] = [];
     let title = "Standard Competency Assessment";
@@ -1223,7 +1873,7 @@ class Database {
     if (templateId) {
       const template = this.getAssessmentTemplate(templateId);
       if (template) {
-        selectedQuestions = template.questions;
+        selectedQuestions = Array.isArray(template.questions) ? template.questions : [];
         title = template.title;
         timeLimitMinutes = template.timeLimitMinutes;
         deadline = template.deadline;
@@ -1236,79 +1886,17 @@ class Database {
     }
 
     if (selectedQuestions.length === 0) {
-      if (customQuestions && customQuestions.length > 0) {
-        selectedQuestions = customQuestions;
-      } else {
-        const comps = this.getCompetenciesByDomain(domainId);
-        const pool = this.getQuestionsForDomain(domainId);
-        
-        comps.forEach(c => {
-          const compQuestions = pool.filter(q => q.competencyId === c.id);
-          const shuffled = [...compQuestions].sort(() => 0.5 - Math.random());
-          selectedQuestions.push(...shuffled.slice(0, 2));
-        });
-
-        // If pool is small, add any questions available
-        if (selectedQuestions.length === 0 && pool.length > 0) {
-          selectedQuestions = [...pool].slice(0, 5);
-        }
-
-        // Safety fallback: if pool was empty, generate diagnostic questions
-        if (selectedQuestions.length === 0) {
-          const domName = domain?.name || "Curriculum Unit";
-          selectedQuestions = [
-            {
-              id: `q-fb-${Math.random().toString(36).substr(2, 7)}`,
-              assessmentId: "",
-              competencyId: comps[0]?.id || "comp-core",
-              questionText: `What is the recommended core design pattern when implementing modular services in ${domName}?`,
-              questionType: "mcq",
-              options: [
-                `Encapsulate functionality into decoupled modules with explicit input validation`,
-                `Declare all variables and procedures in a single global script`,
-                `Bypass error handling and suppress warning traces`,
-                `Hardcode environment configurations into source files`
-              ],
-              correctAnswer: `Encapsulate functionality into decoupled modules with explicit input validation`,
-              explanation: `Modular encapsulation minimizes side effects and promotes maintainability.`,
-              difficulty: "beginner"
-            },
-            {
-              id: `q-fb-${Math.random().toString(36).substr(2, 7)}`,
-              assessmentId: "",
-              competencyId: comps[0]?.id || "comp-core",
-              questionText: `How should runtime exceptions and external API timeouts be addressed in ${domName}?`,
-              questionType: "mcq",
-              options: [
-                `Implement structured catch blocks with contextual logging and deterministic fallbacks`,
-                `Allow unhandled exceptions to crash the application process immediately`,
-                `Silence all error notifications and return corrupted payloads`,
-                `Execute synchronous infinite loops awaiting network connectivity`
-              ],
-              correctAnswer: `Implement structured catch blocks with contextual logging and deterministic fallbacks`,
-              explanation: `Defensive error boundaries preserve service availability and provide clear debugging traces.`,
-              difficulty: "intermediate"
-            },
-            {
-              id: `q-fb-${Math.random().toString(36).substr(2, 7)}`,
-              assessmentId: "",
-              competencyId: comps[0]?.id || "comp-core",
-              questionText: `What is the primary benefit of automated unit testing in ${domName}?`,
-              questionType: "mcq",
-              options: [
-                `Rapid regression detection and verification of expected component behavior`,
-                `Replacing code documentation and git commit history`,
-                `Artificially increasing compile time during deployments`,
-                `Eliminating the need for static type checking`
-              ],
-              correctAnswer: `Rapid regression detection and verification of expected component behavior`,
-              explanation: `Automated tests give confidence that modifications do not break existing business logic.`,
-              difficulty: "intermediate"
-            }
-          ];
-        }
-      }
+      const targetCount = questionCount
+        ? Math.min(Math.max(Number(questionCount), 5), 50)
+        : customQuestions && customQuestions.length > 0
+        ? customQuestions.length
+        : 30;
+      selectedQuestions = this.buildDomainQuestionSet(domainId, targetCount, customQuestions);
     }
+
+    const resolvedTimeLimit =
+      timeLimitMinutes ||
+      (selectedQuestions.length >= 50 ? 50 : selectedQuestions.length >= 30 ? 30 : 15);
 
     const assessmentId = `assess-${Math.random().toString(36).substr(2, 9)}`;
     const newAssessment: Assessment = {
@@ -1319,9 +1907,19 @@ class Database {
       domainId,
       status: "started",
       startedAt: new Date().toISOString(),
-      questions: selectedQuestions.map(q => ({ ...q, assessmentId })),
+      questions: selectedQuestions.map((q, idx) => ({
+        ...q,
+        id: q.id || `q-${assessmentId}-${idx}`,
+        assessmentId,
+        questionType: q.questionType === "fill_blank" ? "fill_blank" : "mcq",
+        options: q.questionType === "fill_blank" ? [] : q.options || [],
+        correctAnswer:
+          q.questionType === "fill_blank"
+            ? String(q.correctAnswer || "").trim()
+            : resolveCorrectAnswerText(q) || q.correctAnswer || ""
+      })),
       answers: {},
-      timeLimitMinutes: timeLimitMinutes || 15,
+      timeLimitMinutes: resolvedTimeLimit,
       deadline: deadline || domain?.deadline
     };
 
@@ -1352,9 +1950,7 @@ class Database {
     const topicBreakdown: Record<string, { competencyId: string; competencyName: string; correct: number; total: number; percentage: number }> = {};
 
     assessment.questions.forEach(q => {
-      const studentAnswer = (studentAnswers[q.id] || "").trim().toLowerCase();
-      const correctAnswer = (q.correctAnswer || "").trim().toLowerCase();
-      const isCorrect = studentAnswer.length > 0 && studentAnswer === correctAnswer;
+      const isCorrect = isAnswerCorrect(q, studentAnswers[q.id]);
       
       if (isCorrect) {
         correctCount++;
@@ -1460,7 +2056,11 @@ class Database {
 
       // 2. Add Recommendations for Weak/Moderate competencies directly to this.data.recommendations
       if (level === "Weak" || level === "Moderate") {
-        const matchingResources = this.data.learningResources.filter(r => r.competencyId === compId);
+        const compResources = this.data.learningResources.filter(r => r.competencyId === compId);
+        const matchingResources = compResources.length > 0
+          ? compResources
+          : this.data.learningResources.filter(r => r.domainId === domainId).slice(0, 2);
+
         matchingResources.forEach(res => {
           const alreadyRecommended = this.data.recommendations.some(r => r.studentId === studentId && r.resourceId === res.id);
           if (!alreadyRecommended) {
@@ -1610,9 +2210,7 @@ class Database {
 
     let correctCount = 0;
     quiz.questions.forEach(q => {
-      const studentAns = (studentAnswers[q.id] || "").trim().toLowerCase();
-      const correctAns = (q.correctAnswer || "").trim().toLowerCase();
-      if (studentAns.length > 0 && studentAns === correctAns) {
+      if (isAnswerCorrect(q, studentAnswers[q.id])) {
         correctCount++;
       }
     });
@@ -1695,6 +2293,12 @@ class Database {
       const weakCount = gaps.filter(g => g.level === "Weak").length;
       const strongCount = gaps.filter(g => g.level === "Strong").length;
 
+      const topicBreakdowns = gaps.map(g => ({
+        competencyName: g.competencyName,
+        domainName: this.getDomainById(g.domainId)?.name || "Curriculum Domain",
+        score: g.score
+      }));
+
       const attempts = studentAssessments.map(a => {
         const result = this.data.assessmentResults.find(ar => ar.assessmentId === a.id);
         return {
@@ -1710,6 +2314,7 @@ class Database {
         lastAssessmentDate: studentAssessments[studentAssessments.length - 1]?.submittedAt,
         weakTopicsCount: weakCount,
         strongTopicsCount: strongCount,
+        topicBreakdowns,
         attempts
       };
     });
@@ -1728,6 +2333,12 @@ class Database {
     const weakCount = gaps.filter(g => g.level === "Weak").length;
     const strongCount = gaps.filter(g => g.level === "Strong").length;
 
+    const topicBreakdowns = gaps.map(g => ({
+      competencyName: g.competencyName,
+      domainName: this.getDomainById(g.domainId)?.name || "Curriculum Domain",
+      score: g.score
+    }));
+
     const attempts = studentAssessments.map(a => {
       const result = this.data.assessmentResults.find(ar => ar.assessmentId === a.id);
       return {
@@ -1743,6 +2354,7 @@ class Database {
       lastAssessmentDate: studentAssessments[studentAssessments.length - 1]?.submittedAt,
       weakTopicsCount: weakCount,
       strongTopicsCount: strongCount,
+      topicBreakdowns,
       attempts
     };
   }
@@ -1804,6 +2416,128 @@ class Database {
       this.save();
     }
     return conv;
+  }
+
+  public updateAITutorConversationTitle(conversationId: string, title: string): AITutorConversation | undefined {
+    const conv = this.getAITutorConversation(conversationId);
+    if (conv && title.trim()) {
+      conv.title = title.trim();
+      this.save();
+    }
+    return conv;
+  }
+
+  public deleteAITutorConversation(conversationId: string, studentId?: string): boolean {
+    const idx = this.data.aiTutorConversations.findIndex(c =>
+      c.id === conversationId && (!studentId || c.studentId === studentId)
+    );
+    if (idx === -1) return false;
+    this.data.aiTutorConversations.splice(idx, 1);
+    this.save();
+    return true;
+  }
+
+  public getStudentTutorContext(studentId: string): StudentTutorContext {
+    const user = this.getUserById(studentId);
+    const enrolledIds = Array.isArray(user?.enrolledCourseIds) ? user.enrolledCourseIds : [];
+
+    // Prefer explicitly enrolled courses; if user is faculty/admin or has none, fall back to visible domains
+    const enrolledDomainList = enrolledIds.length > 0
+      ? this.data.domains.filter(d => enrolledIds.includes(d.id))
+      : this.data.domains.filter(d => d.appliedToAll !== false).slice(0, 4);
+
+    const enrolledCourses = enrolledDomainList.map(d => {
+      const comps = this.getCompetenciesByDomain(d.id).map(c => c.name);
+      const topics = (d.topics && d.topics.length > 0) ? d.topics : comps;
+      return {
+        id: d.id,
+        name: d.name,
+        description: d.description,
+        topics,
+        competencies: comps
+      };
+    });
+
+    const completedAssessments = this.data.assessments
+      .filter(a => a.studentId === studentId && a.status === "completed")
+      .sort((a, b) => new Date(b.submittedAt || b.startedAt).getTime() - new Date(a.submittedAt || a.startedAt).getTime());
+
+    const assessmentHistory: TutorAssessmentSummary[] = completedAssessments.slice(0, 10).map(att => {
+      const domain = this.getDomainById(att.domainId);
+      const result = this.data.assessmentResults.find(ar => ar.assessmentId === att.id);
+      const weakTopics = result
+        ? Object.values(result.topicBreakdown)
+            .filter(tb => tb.percentage < 70)
+            .sort((a, b) => a.percentage - b.percentage)
+            .map(tb => `${tb.competencyName} (${tb.percentage}%)`)
+        : [];
+      return {
+        id: att.id,
+        title: att.title || `${domain?.name || "Course"} Assessment`,
+        domainId: att.domainId,
+        domainName: domain?.name || "Course Assessment",
+        score: att.score ?? result?.overallScore ?? 0,
+        totalQuestions: att.questions.length,
+        date: att.submittedAt || att.startedAt,
+        weakTopics
+      };
+    });
+
+    const recentMistakes: TutorMissedQuestionSummary[] = [];
+    for (const att of completedAssessments.slice(0, 3)) {
+      if (recentMistakes.length >= 6) break;
+      const domainName = this.getDomainById(att.domainId)?.name || "Course";
+      const answers = att.answers || {};
+      for (const q of att.questions) {
+        if (recentMistakes.length >= 6) break;
+        const studentAns = answers[q.id];
+        if (!isAnswerCorrect(q, studentAns)) {
+          const comp = this.getCompetency(q.competencyId);
+          recentMistakes.push({
+            assessmentTitle: att.title || `${domainName} Assessment`,
+            domainName,
+            questionText: q.questionText,
+            studentAnswer: studentAns ? String(studentAns) : "No answer provided",
+            correctAnswer: resolveCorrectAnswerText(q) || q.correctAnswer,
+            explanation: q.explanation,
+            competencyName: comp?.name
+          });
+        }
+      }
+    }
+
+    const gaps = this.getSkillGaps(studentId);
+    const weakAreas = [...gaps]
+      .sort((a, b) => a.score - b.score)
+      .map(g => ({
+        competencyId: g.competencyId,
+        competencyName: g.competencyName,
+        domainName: this.getDomainById(g.domainId)?.name || "Course",
+        score: g.score,
+        level: g.level,
+        priority: g.priority
+      }));
+
+    const summary = this.getProgressSummary(studentId);
+    const pendingRecommendations = this.getRecommendations(studentId)
+      .filter(r => !r.completed)
+      .slice(0, 6)
+      .map(r => ({
+        id: r.id,
+        title: r.customTitle || r.competencyName || "Study Unit",
+        competencyName: r.competencyName || "Core Competency",
+        url: r.customUrl
+      }));
+
+    return {
+      studentName: user?.name || "Student",
+      overallMastery: summary.overallCompetency || 0,
+      enrolledCourses,
+      assessmentHistory,
+      weakAreas,
+      recentMistakes,
+      pendingRecommendations
+    };
   }
 }
 

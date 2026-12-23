@@ -288,20 +288,25 @@ export default function App() {
   };
 
   // Assessment flow controllers
-  const handleStartAssessment = async (domainId: string, aiGenerated: boolean, templateId?: string): Promise<Assessment> => {
+  const handleStartAssessment = async (
+    domainId: string,
+    aiGenerated: boolean,
+    templateId?: string,
+    questionCount?: number
+  ): Promise<Assessment> => {
     const res = await apiFetch("/api/v1/assessments", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ domainId, aiGenerated, templateId })
+      body: JSON.stringify({ domainId, aiGenerated, templateId, count: questionCount })
     });
     if (!res.ok) throw new Error("Failed to initialize assessment unit");
     return res.json();
   };
 
-  const handleStartExamFromCourses = async (domainId: string, templateId?: string) => {
+  const handleStartExamFromCourses = async (domainId: string, templateId?: string, questionCount?: number) => {
     try {
       setLoading(true);
-      const newAssessment = await handleStartAssessment(domainId, false, templateId);
+      const newAssessment = await handleStartAssessment(domainId, false, templateId, questionCount);
       setPracticeAssessment(newAssessment);
       setActiveTab("assessment");
     } catch (e) {

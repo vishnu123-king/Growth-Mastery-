@@ -22,6 +22,23 @@ export interface StudentProfile {
   updatedAt: string;
 }
 
+export interface CourseSyllabusModule {
+  topicName: string;
+  summary: string;
+  learningObjectives?: string[];
+  resourceTitle?: string;
+  resourceDescription?: string;
+  questions?: Array<{
+    questionText: string;
+    questionType?: 'mcq' | 'fill_blank';
+    options: string[];
+    correctAnswer: string;
+    acceptedAnswers?: string[];
+    explanation: string;
+    difficulty?: 'beginner' | 'intermediate' | 'advanced';
+  }>;
+}
+
 export interface LearningDomain {
   id: string;
   name: string;
@@ -34,6 +51,11 @@ export interface LearningDomain {
   enrolledStudentsCount?: number;
   assignedStudentIds?: string[];
   studentId?: string;
+  topics?: string[];
+  syllabusModules?: CourseSyllabusModule[];
+  appliedToAll?: boolean;
+  aiGenerated?: boolean;
+  resources?: LearningResource[];
 }
 
 export interface Competency {
@@ -49,9 +71,10 @@ export interface Question {
   assessmentId: string;
   competencyId: string;
   questionText: string;
-  questionType: 'mcq';
+  questionType: 'mcq' | 'fill_blank';
   options: string[];
   correctAnswer: string;
+  acceptedAnswers?: string[];
   explanation: string;
   difficulty: 'beginner' | 'intermediate' | 'advanced';
 }
@@ -257,6 +280,55 @@ export interface AITutorConversation {
   title: string;
   createdAt: string;
   messages: AITutorMessage[];
+}
+
+export interface TutorMissedQuestionSummary {
+  assessmentTitle: string;
+  domainName: string;
+  questionText: string;
+  studentAnswer: string;
+  correctAnswer: string;
+  explanation?: string;
+  competencyName?: string;
+}
+
+export interface TutorAssessmentSummary {
+  id: string;
+  title: string;
+  domainId: string;
+  domainName: string;
+  score: number;
+  totalQuestions: number;
+  date: string;
+  weakTopics: string[];
+}
+
+export interface StudentTutorContext {
+  studentName: string;
+  overallMastery: number;
+  enrolledCourses: Array<{
+    id: string;
+    name: string;
+    description?: string;
+    topics: string[];
+    competencies: string[];
+  }>;
+  assessmentHistory: TutorAssessmentSummary[];
+  weakAreas: Array<{
+    competencyId: string;
+    competencyName: string;
+    domainName: string;
+    score: number;
+    level: 'Weak' | 'Moderate' | 'Strong';
+    priority: 'High' | 'Medium' | 'Low';
+  }>;
+  recentMistakes: TutorMissedQuestionSummary[];
+  pendingRecommendations: Array<{
+    id: string;
+    title: string;
+    competencyName: string;
+    url?: string;
+  }>;
 }
 
 export interface FreePracticeSource {

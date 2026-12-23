@@ -42,7 +42,7 @@ export class MockProvider implements LLMProvider {
         weakCompetencies = weakMatch[1].split(",").map(s => s.trim());
       }
 
-      return generateDirectTutorAnswer(studentMessage, { domainName, weakCompetencies });
+      return await generateDirectTutorAnswer(studentMessage, { domainName, weakCompetencies });
     }
 
     // 2. Diagnostic Assessment / Question Generation
@@ -175,6 +175,6 @@ export class MockProvider implements LLMProvider {
     } else {
       fallbackMsg = prompt;
     }
-    return generateDirectTutorAnswer(fallbackMsg);
+    return await generateDirectTutorAnswer(fallbackMsg);
   }
 }

@@ -6,6 +6,8 @@ import { Question, QuizQuestion, Assessment, Quiz, UserRole } from "./src/types"
 
 // Import Model-Independent AI services
 import { QuestionGeneratorService } from "./server/ai/question_generator";
+import { CourseGeneratorService, parseTopicsInput } from "./server/ai/course_generator";
+import { ResourceFinderService } from "./server/ai/resource_finder";
 import { QuizGeneratorService } from "./server/ai/quiz_generator";
 import { SkillGapAnalyzerService } from "./server/ai/skill_gap_analyzer";
 import { RecommendationEngineService } from "./server/ai/recommendation_engine";
@@ -14,7 +16,7 @@ import { aiConfigManager } from "./server/ai/config";
 import { AIProviderFactory } from "./server/ai/factory";
 import { practiceSourcesStore } from "./server/practice_sources";
 
-// Security helper: remove correctAnswer and explanation for active assessments
+// Security helper: remove correctAnswer, acceptedAnswers, and explanation for active assessments
 function toStudentSafeAssessment(assessment: Assessment): Assessment {
   if (assessment.status === "completed") {
     return assessment;
@@ -24,6 +26,7 @@ function toStudentSafeAssessment(assessment: Assessment): Assessment {
     questions: assessment.questions.map(q => ({
       ...q,
       correctAnswer: "", // hide
+      acceptedAnswers: [], // hide
       explanation: "" // hide
     }))
   };
@@ -503,25 +506,180 @@ async function startServer() {
         domains = domains.filter(d => !d.studentId);
       }
     }
-    res.json(domains);
+    res.json(domains.map(d => ({ ...d, resources: db.getResourcesByDomain(d.id) })));
   });
 
   app.get("/api/v1/domains/:id/competencies", (req, res) => {
     res.json(db.getCompetenciesByDomain(req.params.id));
   });
 
+  app.get(["/api/v1/domains/:id/resources", "/api/v1/courses/:id/resources"], (req, res) => {
+    const domain = db.getDomainById(req.params.id);
+    if (!domain) return res.status(404).json({ error: "Course not found" });
+    res.json(db.getResourcesByDomain(req.params.id));
+  });
+
+  // Google Search Grounded Free Resource Discovery
+  app.post("/api/v1/ai/find-resources", async (req, res) => {
+    const user = getCurrentUser(req);
+    const { courseName, description, topics, maxResources } = req.body || {};
+    const parsedTopics = parseTopicsInput(topics);
+
+    if (!String(courseName || "").trim() && parsedTopics.length === 0) {
+      return res.status(400).json({ error: "courseName or topics are required to search for free resources." });
+    }
+
+    try {
+      const result = await ResourceFinderService.findFreeResources({
+        courseName: String(courseName || parsedTopics.join(", ")).trim(),
+        description: description ? String(description).trim() : undefined,
+        topics: parsedTopics,
+        maxResources: maxResources ? Number(maxResources) : undefined,
+        userId: user?.id
+      });
+      res.json({
+        success: true,
+        resources: result.resources,
+        citationsCount: result.citationsCount,
+        metadata: result.metadata
+      });
+    } catch (err: any) {
+      console.error("Web resource search failed:", err);
+      res.status(500).json({
+        error: err?.message || "Failed to search the internet for free learning resources."
+      });
+    }
+  });
+
+  app.post(["/api/v1/courses/:id/discover-resources", "/api/v1/domains/:id/discover-resources"], async (req, res) => {
+    const user = getCurrentUser(req);
+    const domain = db.getDomainById(req.params.id);
+    if (!domain) return res.status(404).json({ error: "Course not found" });
+
+    const comps = db.getCompetenciesByDomain(domain.id);
+    const topics =
+      domain.topics && domain.topics.length > 0
+        ? domain.topics
+        : comps.map(c => c.name);
+
+    try {
+      const result = await ResourceFinderService.findFreeResources({
+        courseName: domain.name,
+        description: domain.description,
+        topics,
+        maxResources: Math.max(topics.length * 2, 6),
+        userId: user?.id
+      });
+
+      const saved = db.saveDomainResources(domain.id, result.resources, true);
+      res.json({
+        success: true,
+        resources: saved,
+        citationsCount: result.citationsCount,
+        metadata: result.metadata
+      });
+    } catch (err: any) {
+      console.error("Discover course resources failed:", err);
+      res.status(500).json({
+        error: err?.message || "Failed to search web learning resources for this course."
+      });
+    }
+  });
+
+  // AI Course Curriculum Generator + Internet Free Resource Search (For Teacher & Admin)
+  app.post(["/api/v1/ai/generate-course", "/api/v1/courses/generate-ai"], async (req, res) => {
+    const user = getCurrentUser(req);
+    if (!user || (user.role !== "admin" && user.role !== "teacher")) {
+      return res.status(403).json({ error: "Only teachers and administrators can generate global courses." });
+    }
+
+    const { courseName, topics, additionalContext, difficulty } = req.body || {};
+    const parsedTopics = parseTopicsInput(topics);
+
+    if (parsedTopics.length === 0 && !String(courseName || "").trim()) {
+      return res.status(400).json({
+        error: "Please specify the topics to include (e.g., Basics of Cloud Computing, IAM) or a course title."
+      });
+    }
+
+    try {
+      const result = await CourseGeneratorService.generateCourse({
+        courseName: courseName ? String(courseName).trim() : undefined,
+        topics: parsedTopics,
+        additionalContext: additionalContext ? String(additionalContext).trim() : undefined,
+        difficulty: difficulty ? String(difficulty) : "intermediate",
+        userId: user.id
+      });
+
+      let discoveredResources: any[] = [];
+      let resourceSearchWarning = "";
+      try {
+        const searchRes = await ResourceFinderService.findFreeResources({
+          courseName: result.data.courseName,
+          description: result.data.description,
+          topics: result.data.modules.map(m => m.topicName),
+          maxResources: Math.max(result.data.modules.length * 2, 6),
+          userId: user.id
+        });
+        discoveredResources = searchRes.resources;
+      } catch (searchErr: any) {
+        console.warn("Web resource lookup skipped/warn:", searchErr?.message || searchErr);
+        resourceSearchWarning = searchErr?.message || "Could not complete live web resource search.";
+      }
+
+      res.json({
+        success: true,
+        generatedCourse: result.data,
+        discoveredResources,
+        resourceSearchWarning: resourceSearchWarning || undefined,
+        metadata: result.metadata
+      });
+    } catch (err: any) {
+      console.error("AI Course Generation failed:", err);
+      res.status(500).json({
+        error: err?.message || "Failed to generate course curriculum with AI."
+      });
+    }
+  });
+
   // Course creation supported for Admin, Teacher, and Student self-study track
-  app.post(["/api/v1/courses", "/api/v1/admin/courses"], (req, res) => {
+  app.post(["/api/v1/courses", "/api/v1/admin/courses"], async (req, res) => {
     const user = getCurrentUser(req);
     try {
       const isStudent = user?.role === "student";
       const isTeacher = user?.role === "teacher";
+      const parsedTopics = parseTopicsInput(req.body.topics);
+
+      let learningResources = Array.isArray(req.body.learningResources) ? req.body.learningResources : [];
+      if (learningResources.length === 0) {
+        try {
+          const searchRes = await ResourceFinderService.findFreeResources({
+            courseName: String(req.body.name || "").trim(),
+            description: String(req.body.description || "").trim(),
+            topics: parsedTopics,
+            maxResources: Math.max(parsedTopics.length * 2, 6),
+            userId: user?.id
+          });
+          learningResources = searchRes.resources;
+        } catch (searchErr: any) {
+          console.warn("Auto resource discovery during course creation failed:", searchErr?.message || searchErr);
+        }
+      }
+
       const newCourse = db.addDomain({
         ...req.body,
+        topics: parsedTopics,
+        learningResources,
         studentId: isStudent ? user.id : undefined,
-        instructor: req.body.instructor || (isTeacher ? user.name : "Curriculum Faculty")
+        instructorId: !isStudent ? user?.id : undefined,
+        instructor: req.body.instructor || (isTeacher ? user.name : "Curriculum Faculty"),
+        applyToAll: isStudent ? false : (req.body.applyToAll ?? true)
       });
-      res.status(201).json(newCourse);
+
+      res.status(201).json({
+        ...newCourse,
+        resources: db.getResourcesByDomain(newCourse.id)
+      });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
@@ -591,7 +749,7 @@ async function startServer() {
 
   // --- Dedicated AI Question Generator (For Teacher & Admin Assessment Creation) ---
   app.post("/api/v1/ai/generate-questions", async (req, res) => {
-    const { domainId, domainName, count = 5, difficulty = "intermediate", topic = "" } = req.body;
+    const { domainId, domainName, count = 30, difficulty = "intermediate", topic = "" } = req.body;
     const user = getCurrentUser(req);
 
     const targetDomain = domainId ? db.getDomainById(domainId) : undefined;
@@ -606,8 +764,7 @@ async function startServer() {
           { id: "comp-gen-3", name: `${effectiveDomainName} Problem Solving & Optimization` }
         ];
 
-    const desiredCount = Math.min(Math.max(Number(count) || 5, 1), 10);
-    const startLog = Date.now();
+    const desiredCount = Math.min(Math.max(Number(count) || 30, 1), 50);
 
     try {
       const response = await QuestionGeneratorService.generateQuestions({
@@ -624,16 +781,29 @@ async function startServer() {
         assessmentId: "",
         competencyId: q.competency_id || effectiveComps[0]?.id || "comp-gen-1",
         questionText: q.question_text,
-        questionType: "mcq",
-        options: q.options,
+        questionType: q.question_type === "fill_blank" ? "fill_blank" : "mcq",
+        options: q.question_type === "fill_blank" ? [] : q.options || [],
         correctAnswer: q.correct_option,
+        acceptedAnswers: Array.isArray(q.accepted_answers) ? q.accepted_answers : undefined,
         explanation: q.explanation || "Detailed concept rationale.",
         difficulty: q.difficulty || difficulty || "intermediate"
       }));
 
-      return res.json({ success: true, questions, provider: response.metadata.provider });
+      const finalQuestions = targetDomain
+        ? db.buildDomainQuestionSet(targetDomain.id, desiredCount, questions)
+        : questions;
+
+      return res.json({ success: true, questions: finalQuestions, provider: response.metadata.provider });
     } catch (err: any) {
       console.warn("AI Question Generator fallback active:", err.message);
+      if (targetDomain) {
+        const fallbackQuestions = db.buildDomainQuestionSet(targetDomain.id, desiredCount);
+        return res.json({
+          success: true,
+          questions: fallbackQuestions,
+          provider: "Local AI Curriculum Engine"
+        });
+      }
 
       const isPythonVar = effectiveDomainName.toLowerCase().includes("python") || effectiveDomainName.toLowerCase().includes("variable");
       const generatedFallback: Question[] = isPythonVar ? [
@@ -863,7 +1033,7 @@ async function startServer() {
     const targetDomainId = domainId || (templateId ? db.getAssessmentTemplate(templateId)?.domainId : "") || "domain-python";
     const domain = db.getDomainById(targetDomainId);
     const competencies = db.getCompetenciesByDomain(targetDomainId);
-    const qCount = count || 5;
+    const qCount = count ? Math.min(Math.max(Number(count), 5), 50) : 30;
     const qDiff = difficulty || "mixed";
 
     // If template specified, verify existence and load directly
@@ -895,14 +1065,23 @@ async function startServer() {
           assessmentId: "",
           competencyId: q.competency_id || competencies[0]?.id || "comp-py-fund",
           questionText: q.question_text,
-          questionType: "mcq",
-          options: q.options,
+          questionType: q.question_type === "fill_blank" ? "fill_blank" : "mcq",
+          options: q.question_type === "fill_blank" ? [] : q.options || [],
           correctAnswer: q.correct_option,
+          acceptedAnswers: Array.isArray(q.accepted_answers) ? q.accepted_answers : undefined,
           explanation: q.explanation || "No explanation provided.",
           difficulty: q.difficulty || "intermediate"
         }));
 
-        const assessment = db.createAssessment(user.id, targetDomainId, customQuestions, undefined, timeLimitMinutes, deadline);
+        const assessment = db.createAssessment(
+          user.id,
+          targetDomainId,
+          customQuestions,
+          undefined,
+          timeLimitMinutes,
+          deadline,
+          qCount
+        );
         assessment.aiProvider = response.metadata.provider;
         assessment.aiModel = response.metadata.model;
         assessment.generationTimestamp = response.metadata.timestamp;
@@ -924,8 +1103,16 @@ async function startServer() {
       }
     }
 
-    // Curated seed pool fallback (always reliable)
-    const assessment = db.createAssessment(user.id, targetDomainId, undefined, undefined, timeLimitMinutes, deadline);
+    // Curated seed pool fallback (always scales to qCount 30 or 50 with mixed MCQ + fill_blank)
+    const assessment = db.createAssessment(
+      user.id,
+      targetDomainId,
+      undefined,
+      undefined,
+      timeLimitMinutes,
+      deadline,
+      qCount
+    );
     res.json(toStudentSafeAssessment(assessment));
   });
 
@@ -1236,69 +1423,128 @@ async function startServer() {
   });
 
   // --- AI Tutor Conversational Messaging Chat Endpoints ---
+  app.get("/api/v1/ai-tutor/context", (req, res) => {
+    const user = getCurrentUser(req);
+    res.json(db.getStudentTutorContext(user.id));
+  });
+
   app.get("/api/v1/ai-tutor/conversations", (req, res) => {
     const user = getCurrentUser(req);
     let threads = db.getAITutorConversations(user.id);
     if (threads.length === 0) {
-      const first = db.createAITutorConversation(user.id, "Programming Fundamentals Discussion");
-      db.addAITutorMessage(first.id, "model", "Hello! I am your AI Computer Science Tutor. Ask me any coding question or concept you're stuck on, and I'll explain it clearly with step-by-step examples.");
+      const ctx = db.getStudentTutorContext(user.id);
+      const firstTitle = ctx.enrolledCourses[0]?.name
+        ? `${ctx.enrolledCourses[0].name} Study Coach`
+        : "Study Coach Discussion";
+      const first = db.createAITutorConversation(user.id, firstTitle);
+      const courseIntro = ctx.enrolledCourses.length > 0
+        ? `I'm synced with your **${ctx.enrolledCourses.length} enrolled course(s)** (${ctx.enrolledCourses.map(c => c.name).join(", ")}) and **${ctx.assessmentHistory.length} completed assessment(s)**.`
+        : "Ask me any coding, system design, or academic question.";
+      db.addAITutorMessage(
+        first.id,
+        "model",
+        `Hello ${user.name || "Scholar"}! I am your upgraded **AI Study Tutor**. ${courseIntro}\n\nAsk me anything — from *"What is the difference between Python and C?"* to *"Review my missed assessment questions"* or *"Build me a study plan to improve my scores"*!`
+      );
       threads = [first];
     }
     res.json(threads);
   });
 
   app.post("/api/v1/ai-tutor/conversations", (req, res) => {
-    const { title, domainId, competencyId } = req.body;
+    const { title, domainId, competencyId } = req.body || {};
     const user = getCurrentUser(req);
-    const newConv = db.createAITutorConversation(user.id, title || "New Learning Discussion", domainId, competencyId);
-    db.addAITutorMessage(newConv.id, "model", "How can I help you study this topic today? Ask me any questions or ask for a practice problem!");
+    const ctx = db.getStudentTutorContext(user.id);
+    const newConv = db.createAITutorConversation(user.id, title || "New Study Chat", domainId, competencyId);
+    const welcome = ctx.enrolledCourses.length > 0
+      ? `New session started! I can see your **${ctx.enrolledCourses.length} enrolled course(s)** (${ctx.enrolledCourses.slice(0, 3).map(c => c.name).join(", ")}) and **${ctx.assessmentHistory.length} past assessment(s)**.\n\nWhat concept, comparison, or weak area would you like to tackle today?`
+      : "New session started! Ask me any programming question, language comparison, or concept you want to master.";
+    db.addAITutorMessage(newConv.id, "model", welcome);
     res.json(newConv);
   });
 
+  app.delete("/api/v1/ai-tutor/conversations/:id", (req, res) => {
+    const user = getCurrentUser(req);
+    const conv = db.getAITutorConversation(req.params.id);
+    if (!conv) {
+      return res.status(404).json({ error: "Conversation not found" });
+    }
+    if (conv.studentId !== user.id && user.role !== "admin") {
+      return res.status(403).json({ error: "You cannot delete another user's conversation" });
+    }
+    const deleted = db.deleteAITutorConversation(req.params.id);
+    res.json({ success: deleted, deletedId: req.params.id });
+  });
+
   app.post("/api/v1/ai-tutor/chat", async (req, res) => {
-    const { conversationId, message } = req.body;
+    const { conversationId, message } = req.body || {};
     const user = getCurrentUser(req);
 
-    if (!conversationId || !message) {
-      return res.status(400).json({ error: "conversationId and message are required" });
+    if (!message || !String(message).trim()) {
+      return res.status(400).json({ error: "message is required" });
     }
 
-    const conversation = db.getAITutorConversation(conversationId);
-    if (!conversation) {
-      return res.status(404).json({ error: "Conversation session not found" });
+    const cleanMessage = String(message).trim();
+    let targetConv = conversationId ? db.getAITutorConversation(conversationId) : undefined;
+    if (!targetConv) {
+      if (conversationId) {
+        return res.status(404).json({ error: "Conversation session not found" });
+      }
+      const firstLineTitle = cleanMessage.length > 46 ? `${cleanMessage.slice(0, 44).trim()}...` : cleanMessage;
+      targetConv = db.createAITutorConversation(user.id, firstLineTitle);
     }
 
-    db.addAITutorMessage(conversationId, "user", message);
+    // Auto-title generic placeholder conversations based on the first real student question
+    const isPlaceholderTitle =
+      targetConv.title === "New Learning Discussion" ||
+      targetConv.title === "New Study Chat" ||
+      targetConv.title === "Programming Fundamentals Discussion" ||
+      targetConv.title === "Study Coach Discussion" ||
+      targetConv.title.endsWith(" Study Coach") ||
+      targetConv.title.startsWith("Discussion:");
+
+    if (isPlaceholderTitle) {
+      const smartTitle = cleanMessage.length > 46 ? `${cleanMessage.slice(0, 44).trim()}...` : cleanMessage;
+      db.updateAITutorConversationTitle(targetConv.id, smartTitle);
+    }
+
+    const priorHistory = targetConv.messages.map(m => ({ role: m.role, content: m.content }));
+    db.addAITutorMessage(targetConv.id, "user", cleanMessage);
 
     const startLog = Date.now();
     try {
-      const activeGaps = db.getSkillGaps(user.id).filter(g => g.level === "Weak").map(g => g.competencyName);
-      const activeDomain = db.getDomains()[0]?.name || "Python Core Development";
+      const studentContext = db.getStudentTutorContext(user.id);
+      const activeGaps = studentContext.weakAreas
+        .filter(g => g.level !== "Strong")
+        .map(g => g.competencyName);
+      const activeDomain =
+        studentContext.enrolledCourses[0]?.name ||
+        db.getDomains()[0]?.name ||
+        "Computer Science";
 
-      const reply = await AITutorService.getChatResponse({
-        history: conversation.messages.map(m => ({ role: m.role, content: m.content })),
-        message,
+      const result = await AITutorService.getChatResponseWithMeta({
+        history: priorHistory,
+        message: cleanMessage,
         learningPreferences: user.learningPreferences,
         domainName: activeDomain,
-        weakCompetencies: activeGaps
+        weakCompetencies: activeGaps,
+        studentContext
       });
 
-      db.addAITutorMessage(conversationId, "model", reply);
+      db.addAITutorMessage(targetConv.id, "model", result.reply);
 
-      const activeCfg = aiConfigManager.getConfig();
       db.addAIGenerationLog({
         studentId: user.id,
         operation: "AI_TUTOR",
-        provider: activeCfg.provider,
-        model: activeCfg.model,
+        provider: result.provider,
+        model: result.model,
         status: "success",
         latencyMs: Date.now() - startLog
       });
 
-      res.json(db.getAITutorConversation(conversationId));
+      res.json(db.getAITutorConversation(targetConv.id));
     } catch (err: any) {
-      db.addAITutorMessage(conversationId, "model", "I'm currently operating in offline mode. Let's practice with the curated curriculum lessons and quizzes while connectivity synchronizes!");
-      res.json(db.getAITutorConversation(conversationId));
+      console.error("AI Tutor route error:", err);
+      res.status(500).json({ error: err?.message || "Failed to generate tutor response" });
     }
   });
 

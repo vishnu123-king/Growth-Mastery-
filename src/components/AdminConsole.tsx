@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { User, UserRole, LearningDomain, AssessmentTemplate, FeatureFlags, StudentAssessmentReport, Question } from "../types";
 import { apiFetch } from "../lib/api";
+import { CourseCreatorModal } from "./CourseCreatorModal";
 import { 
   Users, 
   BookOpen, 
@@ -77,7 +78,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
   const [newPassword, setNewPassword] = useState<string>("");
 
   const [showAddCourseModal, setShowAddCourseModal] = useState<boolean>(false);
-  const [newCourseData, setNewCourseData] = useState({ name: "", description: "", deadline: "", instructor: "" });
 
   const [showAddAssessmentModal, setShowAddAssessmentModal] = useState<boolean>(false);
   const [newAssessmentData, setNewAssessmentData] = useState<{
@@ -85,6 +85,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
     description: string;
     domainId: string;
     timeLimitMinutes: number;
+    questionCount: 30 | 50;
     deadline: string;
     proctoringStrict: boolean;
     questions: Question[];
@@ -92,7 +93,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
     title: "",
     description: "",
     domainId: "",
-    timeLimitMinutes: 15,
+    timeLimitMinutes: 30,
+    questionCount: 30,
     deadline: "",
     proctoringStrict: true,
     questions: []
@@ -237,27 +239,6 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
   };
 
   // Handlers for Course Management
-  const handleCreateCourse = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const res = await apiFetch("/api/v1/courses", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newCourseData)
-      });
-      if (!res.ok) {
-        const d = await res.json();
-        throw new Error(d.error || "Failed to add course");
-      }
-      showNotification(`Course "${newCourseData.name}" added.`);
-      setShowAddCourseModal(false);
-      setNewCourseData({ name: "", description: "", deadline: "", instructor: "" });
-      fetchAllAdminData();
-      if (onRefreshData) onRefreshData();
-    } catch (err: any) {
-      showNotification(err.message, true);
-    }
-  };
 
   const handleUpdateCourseDeadline = async (courseId: string, deadline: string) => {
     try {
@@ -330,7 +311,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
         title: "",
         description: "",
         domainId: "",
-        timeLimitMinutes: 15,
+        timeLimitMinutes: 30,
+        questionCount: 30,
         deadline: "",
         proctoringStrict: true,
         questions: []
@@ -824,17 +806,17 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
       {/* TAB 3: COURSES & ASSIGN STUDENTS */}
       {activeTab === 'courses' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="text-xs text-slate-500">
-              Manage course directory, deadlines, and cohort enrollments.
+              Generate topic-driven courses with AI, configure deadlines, and apply across all student cohorts.
             </div>
             <button
               type="button"
               onClick={() => setShowAddCourseModal(true)}
-              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm flex items-center gap-1.5 cursor-pointer self-start sm:self-auto"
             >
-              <Plus size={14} />
-              <span>Add Course</span>
+              <Sparkles size={14} />
+              <span>Create Course with AI</span>
             </button>
           </div>
 
@@ -843,7 +825,14 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
               <div key={course.id} className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3.5 hover:border-slate-300 shadow-xs transition-colors flex flex-col justify-between">
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
-                    <h3 className="font-bold text-slate-900 text-base leading-snug">{course.name}</h3>
+                    <div className="space-y-1">
+                      <h3 className="font-bold text-slate-900 text-base leading-snug">{course.name}</h3>
+                      {course.appliedToAll && (
+                        <span className="inline-block text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                          Applied to All Students
+                        </span>
+                      )}
+                    </div>
                     <button
                       type="button"
                       onClick={() => handleDeleteCourse(course.id)}
@@ -854,6 +843,23 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
                     </button>
                   </div>
                   <p className="text-slate-500 text-xs line-clamp-3 leading-relaxed">{course.description}</p>
+                  {course.topics && course.topics.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-1">
+                      {course.topics.slice(0, 5).map((topic, tIdx) => (
+                        <span
+                          key={tIdx}
+                          className="px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200 text-slate-700 text-[10px] font-medium"
+                        >
+                          {topic}
+                        </span>
+                      ))}
+                      {course.topics.length > 5 && (
+                        <span className="px-1.5 py-0.5 text-[10px] text-slate-500 font-medium">
+                          +{course.topics.length - 5} more
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-3 pt-3 border-t border-slate-100 text-xs">
@@ -1410,82 +1416,17 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
         </div>
       )}
 
-      {/* MODAL: ADD COURSE */}
-      {showAddCourseModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in">
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-lg w-full shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <h3 className="font-bold text-slate-900 text-lg">Add Course to Directory</h3>
-              <button type="button" onClick={() => setShowAddCourseModal(false)} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
-            </div>
-
-            <form onSubmit={handleCreateCourse} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Course Name *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g., Computer Networks & Distributed Systems"
-                  value={newCourseData.name}
-                  onChange={(e) => setNewCourseData(prev => ({ ...prev, name: e.target.value }))}
-                  className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">Course Description *</label>
-                <textarea
-                  rows={2}
-                  required
-                  placeholder="Brief curriculum overview..."
-                  value={newCourseData.description}
-                  onChange={(e) => setNewCourseData(prev => ({ ...prev, description: e.target.value }))}
-                  className="w-full p-3 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Faculty Instructor</label>
-                  <input
-                    type="text"
-                    placeholder="e.g., Dr. Alan Turing"
-                    value={newCourseData.instructor}
-                    onChange={(e) => setNewCourseData(prev => ({ ...prev, instructor: e.target.value }))}
-                    className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Deadline Date</label>
-                  <input
-                    type="date"
-                    value={newCourseData.deadline}
-                    onChange={(e) => setNewCourseData(prev => ({ ...prev, deadline: e.target.value }))}
-                    className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2.5 pt-3 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={() => setShowAddCourseModal(false)}
-                  className="px-4 py-2 bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 rounded-xl text-xs font-bold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm cursor-pointer"
-                >
-                  Save Course
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* MODAL: AI COURSE CREATOR */}
+      <CourseCreatorModal
+        isOpen={showAddCourseModal}
+        onClose={() => setShowAddCourseModal(false)}
+        defaultInstructor={currentUser.name || "Curriculum Faculty"}
+        onCourseCreated={() => {
+          fetchAllAdminData();
+          if (onRefreshData) onRefreshData();
+        }}
+        onNotify={(msg, isErr) => showNotification(msg, isErr)}
+      />
 
       {/* MODAL: ADD ASSESSMENT */}
       {showAddAssessmentModal && (
@@ -1535,6 +1476,32 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
                 />
               </div>
 
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Question Count & Format</label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {([30, 50] as const).map(cnt => (
+                    <button
+                      key={cnt}
+                      type="button"
+                      onClick={() =>
+                        setNewAssessmentData(prev => ({
+                          ...prev,
+                          questionCount: cnt,
+                          timeLimitMinutes: cnt
+                        }))
+                      }
+                      className={`py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                        newAssessmentData.questionCount === cnt
+                          ? "bg-purple-600 text-white border-purple-600"
+                          : "bg-white text-slate-700 border-slate-300 hover:bg-slate-50"
+                      }`}
+                    >
+                      {cnt} Questions (MCQ + Fill-in-Blank)
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Time Limit (Mins)</label>
@@ -1542,7 +1509,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
                     type="number"
                     min={5}
                     value={newAssessmentData.timeLimitMinutes}
-                    onChange={(e) => setNewAssessmentData(prev => ({ ...prev, timeLimitMinutes: parseInt(e.target.value) || 15 }))}
+                    onChange={(e) => setNewAssessmentData(prev => ({ ...prev, timeLimitMinutes: parseInt(e.target.value) || 30 }))}
                     className="w-full px-3.5 py-2 bg-white border border-slate-300 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
                   />
                 </div>
@@ -1607,24 +1574,28 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
 
             <div className="space-y-3">
               <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Topic Competency Breakdown</h4>
-              <div className="space-y-2">
-                {inspectStudentReport.topicBreakdowns.map((t, idx) => (
-                  <div key={idx} className="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between text-xs">
-                    <div>
-                      <span className="font-bold text-slate-900">{t.competencyName}</span>
-                      <div className="text-[11px] text-slate-400">{t.domainName}</div>
+              {(inspectStudentReport.topicBreakdowns || []).length === 0 ? (
+                <p className="text-xs text-slate-400 italic py-2">No topic competency data recorded yet.</p>
+              ) : (
+                <div className="space-y-2">
+                  {(inspectStudentReport.topicBreakdowns || []).map((t, idx) => (
+                    <div key={idx} className="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between text-xs">
+                      <div>
+                        <span className="font-bold text-slate-900">{t.competencyName}</span>
+                        <div className="text-[11px] text-slate-400">{t.domainName}</div>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-bold tabular-nums text-slate-800">{t.score}%</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                          t.score >= 80 ? "bg-emerald-100 text-emerald-800" : t.score >= 50 ? "bg-blue-100 text-blue-800" : "bg-rose-100 text-rose-800"
+                        }`}>
+                          {t.score >= 80 ? "Proficient" : t.score >= 50 ? "Moderate" : "Needs Focus"}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-3">
-                      <span className="font-bold tabular-nums text-slate-800">{t.score}%</span>
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                        t.score >= 80 ? "bg-emerald-100 text-emerald-800" : t.score >= 50 ? "bg-blue-100 text-blue-800" : "bg-rose-100 text-rose-800"
-                      }`}>
-                        {t.score >= 80 ? "Proficient" : t.score >= 50 ? "Moderate" : "Needs Focus"}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="flex justify-end pt-3 border-t border-slate-100">
