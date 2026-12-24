@@ -1,6 +1,7 @@
 export interface ProductionEnvValidationResult {
   valid: boolean;
   errors: string[];
+  warnings?: string[];
 }
 
 const PLACEHOLDER_PATTERNS = [
@@ -116,15 +117,54 @@ export function validateProductionConfig(
     errors.push("GOOGLE_CLIENT_SECRET must be configured for Google OAuth.");
   }
 
+  const warnings: string[] = [];
+
+  if (isDatabaseConfigured(env)) {
+    try {
+      const dbUrl = new URL(env.DATABASE_URL!.trim());
+      if (/^db\.[^.]+\.supabase\.co$/i.test(dbUrl.hostname)) {
+        warnings.push(
+          `DATABASE_URL uses Supabase direct host (${dbUrl.hostname}:${dbUrl.port || "5432"}), which is IPv6-only unless the paid IPv4 add-on is enabled. Render requires Supabase's IPv4 Session Pooler (aws-0-<region>.pooler.supabase.com:5432, username postgres.<project-ref>).`
+        );
+      } else if (dbUrl.hostname.endsWith(".pooler.supabase.com") && dbUrl.port === "6543") {
+        warnings.push(
+          "DATABASE_URL uses Supabase Transaction Pooler (port 6543). For Better Auth & Kysely compatibility on Render, Supabase Session Pooler on port 5432 is recommended."
+        );
+      }
+    } catch {
+      errors.push("DATABASE_URL is not a valid PostgreSQL connection URL.");
+    }
+  }
+
+  if (isSetAndNonPlaceholder(env.APP_URL) && isSetAndNonPlaceholder(env.BETTER_AUTH_URL)) {
+    try {
+      const appOrigin = new URL(env.APP_URL!.trim()).origin;
+      const authOrigin = new URL(env.BETTER_AUTH_URL!.trim()).origin;
+      if (appOrigin !== authOrigin) {
+        warnings.push(
+          `APP_URL origin (${appOrigin}) differs from BETTER_AUTH_URL origin (${authOrigin}). Ensure both match your canonical production HTTPS URL.`
+        );
+      }
+    } catch {
+      // Handled above
+    }
+  }
+
   return {
     valid: errors.length === 0,
     errors,
+    warnings,
   };
 }
 
 export function assertProductionConfig(env: NodeJS.ProcessEnv = process.env): void {
   if (env.NODE_ENV !== "production") return;
   const result = validateProductionConfig(env);
+  if (result.warnings && result.warnings.length > 0) {
+    for (const warning of result.warnings) {
+      console.warn(`[PRODUCTION CONFIG WARNING] ${warning}`);
+    }
+  }
   if (!result.valid) {
     throw new Error(
       `[SECURITY CONFIGURATION ERROR] Cannot start in production without valid environment configuration:\n - ${result.errors.join(

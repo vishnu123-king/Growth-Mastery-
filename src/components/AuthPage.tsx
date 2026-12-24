@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { KeyRound, Mail, User as UserIcon, LogIn, AlertCircle, CheckCircle, Sun, Moon } from "lucide-react";
 import { authClient } from "../lib/auth-client";
 import { apiFetch } from "../lib/api";
@@ -10,18 +10,84 @@ interface AuthPageProps {
   initialError?: string;
 }
 
+function mapAuthErrorMessage(err: any, fallback: string): string {
+  const rawCode = String(err?.code || err?.error?.code || "").toUpperCase();
+  const status = Number(err?.status || err?.statusCode || 0);
+  const rawMessage = String(err?.message || err?.error?.message || err || "").trim();
+  const lower = rawMessage.toLowerCase();
+
+  if (
+    rawCode === "DATABASE_UNREACHABLE" ||
+    rawCode === "DB_UNCONFIGURED" ||
+    rawCode === "ENETUNREACH" ||
+    rawCode === "ECONNREFUSED" ||
+    rawCode === "ETIMEDOUT" ||
+    rawCode === "ENOTFOUND" ||
+    rawCode === "28P01" ||
+    rawCode === "42P01" ||
+    lower.includes("enetunreach") ||
+    lower.includes("database is unreachable") ||
+    lower.includes("database is not configured") ||
+    lower.includes("database_unreachable") ||
+    status === 503
+  ) {
+    return (
+      rawMessage ||
+      "Authentication service cannot reach the database right now. Please try again in a moment or contact the administrator."
+    );
+  }
+
+  if (
+    rawCode === "GOOGLE_OAUTH_NOT_CONFIGURED" ||
+    rawCode === "CLIENT_ID_AND_SECRET_REQUIRED" ||
+    lower.includes("provider not found")
+  ) {
+    return "Google Sign-In is not configured on this server yet. Please use email/password sign-in or contact the administrator.";
+  }
+
+  if (rawCode === "INVALID_ORIGIN" || lower.includes("invalid origin")) {
+    return "Sign-in request origin is not trusted by the server. Please access the site via its primary HTTPS URL.";
+  }
+
+  if (lower.includes("account_not_linked")) {
+    return "An account with this email already exists using email/password. Sign in with your password first to link Google.";
+  }
+
+  if (lower.includes("state_mismatch") || lower.includes("invalid_state")) {
+    return "Google Sign-In session expired or state verification failed. Please try signing in again.";
+  }
+
+  if (lower.includes("access_denied") || lower.includes("invalid_callback")) {
+    return "Google Sign-In was cancelled or could not be verified. Please try again.";
+  }
+
+  if (status === 401 && lower.includes("invalid")) {
+    return "Invalid email or password.";
+  }
+
+  return rawMessage || fallback;
+}
+
 export function AuthPage({ onAuthSuccess, initialError = "" }: AuthPageProps) {
   const [isRegister, setIsRegister] = useState<boolean>(false);
   const [email, setEmail] = useState<string>("");
   const [password, setPassword] = useState<string>("");
   const [name, setName] = useState<string>("");
-  const [error, setError] = useState<string>(initialError);
+  const [error, setError] = useState<string>(() =>
+    initialError ? mapAuthErrorMessage(initialError, initialError) : ""
+  );
   const [success, setSuccess] = useState<string>("");
   const [loading, setLoading] = useState<boolean>(false);
   const [googleLoading, setGoogleLoading] = useState<boolean>(false);
   const [themeMode, setThemeMode] = useState<'light' | 'dark'>(() => {
     return (localStorage.getItem("app_theme_mode") as 'light' | 'dark') || 'dark';
   });
+
+  useEffect(() => {
+    if (initialError) {
+      setError(mapAuthErrorMessage(initialError, initialError));
+    }
+  }, [initialError]);
 
   const toggleTheme = () => {
     const next = themeMode === 'dark' ? 'light' : 'dark';
@@ -77,7 +143,7 @@ export function AuthPage({ onAuthSuccess, initialError = "" }: AuthPageProps) {
           name: name.trim(),
         });
         if (result.error) {
-          throw new Error(result.error.message || "Registration failed.");
+          throw result.error;
         }
         setSuccess("Account created successfully.");
       } else {
@@ -86,14 +152,14 @@ export function AuthPage({ onAuthSuccess, initialError = "" }: AuthPageProps) {
           password,
         });
         if (result.error) {
-          throw new Error(result.error.message || "Invalid email or password.");
+          throw result.error;
         }
         setSuccess("Signed in successfully.");
       }
 
       await syncVerifiedUserProfile();
     } catch (err: any) {
-      setError(err?.message || "An error occurred during authentication.");
+      setError(mapAuthErrorMessage(err, "An error occurred during authentication."));
     } finally {
       setLoading(false);
     }
@@ -104,15 +170,17 @@ export function AuthPage({ onAuthSuccess, initialError = "" }: AuthPageProps) {
     setSuccess("");
     setGoogleLoading(true);
     try {
+      const origin = window.location.origin;
       const result = await authClient.signIn.social({
         provider: "google",
-        callbackURL: "/dashboard",
+        callbackURL: `${origin}/dashboard`,
+        errorCallbackURL: `${origin}/`,
       });
       if (result?.error) {
-        throw new Error(result.error.message || "Failed to initialize Google Sign-In");
+        throw result.error;
       }
     } catch (err: any) {
-      setError(err?.message || "Failed to initialize Google Sign-In");
+      setError(mapAuthErrorMessage(err, "Failed to initialize Google Sign-In. Please try again."));
       setGoogleLoading(false);
     }
   };

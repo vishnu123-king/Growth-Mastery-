@@ -1,7 +1,13 @@
 import "dotenv/config";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { PostgresDialect, type Dialect } from "kysely";
-import { getPgPoolForAuth, getUserAccessStore, type UserAccessStore } from "../db/pool";
+import {
+  describeDatabaseError,
+  getPgPoolForAuth,
+  getUserAccessStore,
+  safeLogDatabaseError,
+  type UserAccessStore,
+} from "../db/pool";
 import { getAuthBaseUrl, getTrustedOrigins } from "../config/env";
 
 export interface CreateAuthParams {
@@ -107,6 +113,24 @@ export function buildBetterAuthOptions(params: CreateAuthParams = {}): BetterAut
         secure: isProdOrHttps,
       },
     },
+    onAPIError: {
+      onError: (error, ctx) => {
+        const path = (ctx as { path?: string } | undefined)?.path || "unknown";
+        const diag = describeDatabaseError(error);
+        if (diag.isDatabaseError) {
+          safeLogDatabaseError(`better-auth:${path}`, error);
+          return;
+        }
+        const errObj = error as { status?: number; statusCode?: number; code?: string; name?: string; message?: string } | null;
+        const safeMeta = {
+          path,
+          status: errObj?.status || errObj?.statusCode || null,
+          code: errObj?.code || errObj?.name || "AUTH_ERROR",
+          message: typeof errObj?.message === "string" ? errObj.message.slice(0, 200) : "Authentication request error",
+        };
+        console.error("[AUTH API ERROR]", JSON.stringify(safeMeta));
+      },
+    },
     databaseHooks: {
       user: {
         create: {
@@ -123,11 +147,7 @@ export function buildBetterAuthOptions(params: CreateAuthParams = {}): BetterAut
               // Idempotently provision application authorization row with default role 'student'
               await accessStore.ensureUserAccess(user.id);
             } catch (err) {
-              console.error(
-                "[AUTH HOOK] Failed to provision gm_user_access for user:",
-                user.id,
-                err
-              );
+              safeLogDatabaseError(`auth-hook-provision:${user.id}`, err);
             }
           },
         },

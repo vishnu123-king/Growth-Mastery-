@@ -11,11 +11,15 @@ import { buildBetterAuthOptions, createAuth } from "../auth/index";
 import { createServerApp } from "../app";
 import { db } from "../db";
 import {
+  buildPoolConfig,
+  describeDatabaseError,
+  inspectDatabaseUrl,
   LegacyAccountConflictError,
   PostgresUserAccessStore,
   type GmUserAccessRecord,
   type UserAccessStore,
 } from "../db/pool";
+import { createAuthMiddlewareFactory } from "../auth/middleware";
 import { validateProductionConfig } from "../config/env";
 import type { UserRole } from "../../src/types";
 
@@ -1171,5 +1175,135 @@ describe("Growth-Mastery Better Auth + Google OAuth + RBAC Security Suite", () =
     assert.ok(pkg.scripts.build.includes("--format=esm"));
     assert.ok(pkg.scripts.build.includes("--outfile=dist/server.mjs"));
     assert.equal(pkg.scripts.start, "node dist/server.mjs");
+  });
+
+  // -------------------------------------------------------------------------
+  // 21. Supabase IPv4 Session Pooler URL inspection & ENETUNREACH diagnostics
+  // -------------------------------------------------------------------------
+  it("21. inspectDatabaseUrl and describeDatabaseError accurately classify IPv6 ENETUNREACH and Supabase pooler hosts", () => {
+    const directUrl = "postgresql://postgres:secret@db.abcdefghijklmnop.supabase.co:5432/postgres";
+    const directMeta = inspectDatabaseUrl(directUrl);
+    assert.equal(directMeta.configured, true);
+    assert.equal(directMeta.isDirectSupabaseHost, true);
+    assert.equal(directMeta.isSupabasePooler, false);
+    assert.equal(directMeta.poolerMode, "none");
+
+    const sessionPoolerUrl =
+      "postgresql://postgres.abcdefghijklmnop:secret@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?sslmode=require";
+    const sessionMeta = inspectDatabaseUrl(sessionPoolerUrl);
+    assert.equal(sessionMeta.isDirectSupabaseHost, false);
+    assert.equal(sessionMeta.isSupabasePooler, true);
+    assert.equal(sessionMeta.poolerMode, "session");
+
+    const txPoolerMeta = inspectDatabaseUrl(
+      "postgresql://postgres.abcdefghijklmnop:secret@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres"
+    );
+    assert.equal(txPoolerMeta.poolerMode, "transaction");
+
+    const enetunreach = Object.assign(
+      new Error("connect ENETUNREACH 2406:da18:100::1:5432 - Local (:::0)"),
+      { code: "ENETUNREACH", address: "2406:da18:100::1" }
+    );
+    const diag = describeDatabaseError(enetunreach, directUrl);
+    assert.equal(diag.isDatabaseError, true);
+    assert.equal(diag.isConnectivityError, true);
+    assert.equal(diag.isIpv6Unreachable, true);
+    assert.equal(diag.code, "ENETUNREACH");
+    assert.match(diag.hint, /Session Pooler/i);
+    assert.ok(!diag.publicMessage.includes("secret"));
+    assert.ok(!diag.hint.includes("secret"));
+
+    const authFail = describeDatabaseError(Object.assign(new Error("password authentication failed"), { code: "28P01" }), sessionPoolerUrl);
+    assert.equal(authFail.isDatabaseError, true);
+    assert.equal(authFail.code, "28P01");
+
+    const missingTable = describeDatabaseError(Object.assign(new Error("relation does not exist"), { code: "42P01" }), sessionPoolerUrl);
+    assert.equal(missingTable.isDatabaseError, true);
+    assert.equal(missingTable.code, "42P01");
+
+    const sslErr = describeDatabaseError(new Error("SELF_SIGNED_CERT_IN_CHAIN"), sessionPoolerUrl);
+    assert.equal(sslErr.isDatabaseError, true);
+    assert.match(sslErr.hint, /DB_SSL_STRICT/i);
+  });
+
+  // -------------------------------------------------------------------------
+  // 22. PostgreSQL pool SSL mode normalization
+  // -------------------------------------------------------------------------
+  it("22. buildPoolConfig strips sslmode=require when DB_SSL_STRICT is false and enforces verify-full when requested", () => {
+    const prevStrict = process.env.DB_SSL_STRICT;
+    try {
+      delete process.env.DB_SSL_STRICT;
+      const requireConfig = buildPoolConfig(
+        "postgresql://postgres.ref:pw@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?sslmode=require"
+      );
+      assert.ok(requireConfig.connectionString && !requireConfig.connectionString.includes("sslmode=require"));
+      assert.deepEqual(requireConfig.ssl, { rejectUnauthorized: false });
+
+      const verifyFullConfig = buildPoolConfig(
+        "postgresql://postgres.ref:pw@aws-0-ap-southeast-1.pooler.supabase.com:5432/postgres?sslmode=verify-full"
+      );
+      assert.ok(verifyFullConfig.connectionString && verifyFullConfig.connectionString.includes("sslmode=verify-full"));
+      assert.deepEqual(verifyFullConfig.ssl, { rejectUnauthorized: true });
+    } finally {
+      if (prevStrict === undefined) delete process.env.DB_SSL_STRICT;
+      else process.env.DB_SSL_STRICT = prevStrict;
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // 23. Production config warnings & enriched /healthz + middleware 503
+  // -------------------------------------------------------------------------
+  it("23. validateProductionConfig warns on direct Supabase host; /healthz reports app & DB independently; requireAuth returns 503 on DB error", async () => {
+    const warnResult = validateProductionConfig({
+      NODE_ENV: "production",
+      DATABASE_URL: "postgresql://postgres:pw@db.abcdefghijklmnop.supabase.co:5432/postgres",
+      BETTER_AUTH_SECRET: "x".repeat(48),
+      BETTER_AUTH_URL: "https://growth-mastery.onrender.com",
+      GOOGLE_CLIENT_ID: "123456.apps.googleusercontent.com",
+      GOOGLE_CLIENT_SECRET: "GOCSPX-real-format-secret",
+    } as any);
+    assert.equal(warnResult.valid, true);
+    assert.ok((warnResult.warnings || []).some((w) => /IPv6-only/i.test(w)));
+
+    const healthRes = await fetch(`${baseUrl}/healthz`);
+    assert.equal(healthRes.status, 200);
+    const healthJson = (await healthRes.json()) as any;
+    assert.equal(healthJson.app, "ok");
+    assert.equal(healthJson.database, "connected");
+    assert.equal(healthJson.checks?.app?.status, "ok");
+    assert.equal(healthJson.checks?.database?.status, "connected");
+
+    // Middleware returns 503 (not 401) when session lookup hits a DB connectivity failure
+    const failingFactory = createAuthMiddlewareFactory({
+      getSessionFromHeaders: async () => {
+        throw Object.assign(new Error("connect ENETUNREACH 2406:da18::1:5432 - Local (:::0)"), {
+          code: "ENETUNREACH",
+          address: "2406:da18::1",
+        });
+      },
+      getAccessStore: () => accessStore,
+      syncAppProfile: () => {
+        throw new Error("should not be called");
+      },
+    });
+    const handler = failingFactory.requireAuth();
+    let capturedStatus = 0;
+    let capturedBody: any = null;
+    const mockReq = { headers: {} } as any;
+    const mockRes = {
+      status(code: number) {
+        capturedStatus = code;
+        return this;
+      },
+      json(body: any) {
+        capturedBody = body;
+        return this;
+      },
+    } as any;
+    await handler(mockReq, mockRes, () => {
+      throw new Error("next() must not be called on DB error");
+    });
+    assert.equal(capturedStatus, 503);
+    assert.equal(capturedBody?.code, "ENETUNREACH");
   });
 });

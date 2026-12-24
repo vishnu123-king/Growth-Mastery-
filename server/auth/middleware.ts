@@ -3,7 +3,9 @@ import { fromNodeHeaders } from "better-auth/node";
 import { User, UserRole } from "../../src/types";
 import { auth as defaultAuth } from "./index";
 import {
+  describeDatabaseError,
   getUserAccessStore,
+  safeLogDatabaseError,
   type GmUserAccessRecord,
   type UserAccessStore,
 } from "../db/pool";
@@ -103,14 +105,20 @@ export function createAuthMiddlewareFactory(deps: AuthMiddlewareDeps = defaultDe
         });
 
         return next();
-      } catch (err: any) {
-        const msg = err?.message || "Authentication verification failed";
-        if (msg.includes("DATABASE_URL is not configured")) {
+      } catch (err: unknown) {
+        const diag = describeDatabaseError(err);
+        if (diag.isDatabaseError) {
+          safeLogDatabaseError("auth-middleware", err);
           return res.status(503).json({
-            error: "Authentication database is not configured yet.",
+            error: diag.publicMessage,
+            code: diag.code,
           });
         }
-        console.error("[AUTH MIDDLEWARE ERROR]", msg);
+        const safeMsg =
+          err instanceof Error && err.message
+            ? err.message.slice(0, 200)
+            : "Authentication verification failed";
+        console.error("[AUTH MIDDLEWARE ERROR]", safeMsg);
         return res.status(401).json({
           error: "Invalid or expired session. Please sign in again.",
         });

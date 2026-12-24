@@ -1,6 +1,240 @@
+import dns from "node:dns";
 import { Pool, type PoolConfig } from "pg";
 import { UserRole } from "../../src/types";
 import { isDatabaseConfigured } from "../config/env";
+
+// Prefer IPv4 DNS records on dual-stack hosts (e.g. Render outbound networking does not support IPv6)
+if (typeof dns.setDefaultResultOrder === "function") {
+  try {
+    dns.setDefaultResultOrder("ipv4first");
+  } catch {
+    // Ignore on runtimes that disallow changing result order
+  }
+}
+
+export interface DatabaseUrlMetadata {
+  configured: boolean;
+  host?: string;
+  port?: number;
+  isDirectSupabaseHost: boolean;
+  isSupabasePooler: boolean;
+  poolerMode: "session" | "transaction" | "unknown" | "none";
+}
+
+export interface DatabaseErrorDiagnostic {
+  isDatabaseError: boolean;
+  isConnectivityError: boolean;
+  isIpv6Unreachable: boolean;
+  code: string;
+  hint: string;
+  publicMessage: string;
+}
+
+export interface DatabaseHealthCheckResult {
+  connected: boolean;
+  configured: boolean;
+  host?: string;
+  port?: number;
+  poolerType?: "session" | "transaction" | "unknown" | "none";
+  isDirectSupabaseHost?: boolean;
+  latencyMs?: number;
+  errorCode?: string;
+  hint?: string;
+  error?: string;
+}
+
+export function inspectDatabaseUrl(
+  connectionString: string | undefined = process.env.DATABASE_URL
+): DatabaseUrlMetadata {
+  const raw = connectionString?.trim();
+  if (!raw || !/^postgres(ql)?:\/\//i.test(raw)) {
+    return {
+      configured: false,
+      isDirectSupabaseHost: false,
+      isSupabasePooler: false,
+      poolerMode: "none",
+    };
+  }
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase();
+    const port = parsed.port ? Number(parsed.port) : 5432;
+    const isDirectSupabaseHost = /^db\.[^.]+\.supabase\.co$/i.test(host);
+    const isSupabasePooler = host.endsWith(".pooler.supabase.com");
+    let poolerMode: DatabaseUrlMetadata["poolerMode"] = "none";
+    if (isSupabasePooler) {
+      if (port === 5432) poolerMode = "session";
+      else if (port === 6543) poolerMode = "transaction";
+      else poolerMode = "unknown";
+    }
+    return {
+      configured: true,
+      host,
+      port,
+      isDirectSupabaseHost,
+      isSupabasePooler,
+      poolerMode,
+    };
+  } catch {
+    return {
+      configured: true,
+      isDirectSupabaseHost: false,
+      isSupabasePooler: false,
+      poolerMode: "none",
+    };
+  }
+}
+
+export function describeDatabaseError(
+  err: unknown,
+  connectionString: string | undefined = process.env.DATABASE_URL
+): DatabaseErrorDiagnostic {
+  const e = err as { code?: string; errno?: string | number; message?: string; address?: string } | null;
+  const code = String(e?.code || e?.errno || "").trim();
+  const msg = String(e?.message || "").trim();
+  const addr = String(e?.address || "");
+  const meta = inspectDatabaseUrl(connectionString);
+
+  const isIpv6Unreachable =
+    code === "ENETUNREACH" &&
+    (addr.includes(":") || msg.includes(":") || /:::0/.test(msg) || meta.isDirectSupabaseHost);
+
+  const connectivityCodes = new Set([
+    "ENETUNREACH",
+    "EHOSTUNREACH",
+    "ECONNREFUSED",
+    "ECONNRESET",
+    "ETIMEDOUT",
+    "ENOTFOUND",
+    "EAI_AGAIN",
+    "57P03", // cannot_connect_now
+    "08001", // sqlclient_unable_to_establish_sqlconnection
+    "08006", // connection_failure
+  ]);
+
+  const isConnectivityError =
+    connectivityCodes.has(code) ||
+    /ENETUNREACH|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|DATABASE_URL is not configured|connection terminated/i.test(
+      msg
+    );
+
+  const isDatabaseError =
+    isConnectivityError ||
+    code === "28P01" ||
+    code === "42P01" ||
+    code === "3D000" ||
+    /SELF_SIGNED_CERT|UNABLE_TO_VERIFY_LEAF|password authentication failed|relation .* does not exist/i.test(
+      msg
+    );
+
+  if (isIpv6Unreachable || (code === "ENETUNREACH" && meta.isDirectSupabaseHost)) {
+    return {
+      isDatabaseError: true,
+      isConnectivityError: true,
+      isIpv6Unreachable: true,
+      code: code || "ENETUNREACH",
+      hint:
+        "Render cannot reach Supabase's IPv6-only direct host (db.<ref>.supabase.co). Switch DATABASE_URL to Supabase's IPv4-compatible Session Pooler URI (aws-0-<region>.pooler.supabase.com:5432, username postgres.<project-ref>).",
+      publicMessage:
+        "Authentication database is unreachable over the current network path. Please contact the administrator to verify the IPv4 Session Pooler DATABASE_URL.",
+    };
+  }
+
+  if (code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return {
+      isDatabaseError: true,
+      isConnectivityError: true,
+      isIpv6Unreachable: false,
+      code,
+      hint: "Database hostname could not be resolved via DNS. Verify DATABASE_URL host in Render environment variables.",
+      publicMessage: "Authentication database host could not be resolved. Please try again later.",
+    };
+  }
+
+  if (code === "ECONNREFUSED" || code === "ETIMEDOUT" || code === "EHOSTUNREACH" || code === "ECONNRESET") {
+    return {
+      isDatabaseError: true,
+      isConnectivityError: true,
+      isIpv6Unreachable: false,
+      code,
+      hint: "Connection to PostgreSQL timed out or was refused. Verify Supabase project status and Session Pooler port 5432.",
+      publicMessage: "Authentication database connection timed out. Please try again shortly.",
+    };
+  }
+
+  if (/SELF_SIGNED_CERT|UNABLE_TO_VERIFY_LEAF/i.test(msg) || code === "DEPTH_ZERO_SELF_SIGNED_CERT") {
+    return {
+      isDatabaseError: true,
+      isConnectivityError: false,
+      isIpv6Unreachable: false,
+      code: code || "SSL_ERROR",
+      hint: "TLS certificate verification failed. Set DB_SSL_STRICT=false for Supabase pooler connections without a custom CA bundle.",
+      publicMessage: "Authentication database TLS handshake failed. Please contact the administrator.",
+    };
+  }
+
+  if (code === "28P01") {
+    return {
+      isDatabaseError: true,
+      isConnectivityError: false,
+      isIpv6Unreachable: false,
+      code,
+      hint: "PostgreSQL password authentication failed. For Supabase Session Pooler, ensure the username is postgres.<project-ref> and special characters in the password are URL-encoded.",
+      publicMessage: "Authentication database credentials are invalid. Please contact the administrator.",
+    };
+  }
+
+  if (code === "42P01") {
+    return {
+      isDatabaseError: true,
+      isConnectivityError: false,
+      isIpv6Unreachable: false,
+      code,
+      hint: "Required Better Auth or gm_user_access tables are missing. Run `npm run db:migrate:access` and `npm run auth:migrate`.",
+      publicMessage: "Authentication database schema is not initialized yet. Please contact the administrator.",
+    };
+  }
+
+  if (/DATABASE_URL is not configured/i.test(msg)) {
+    return {
+      isDatabaseError: true,
+      isConnectivityError: true,
+      isIpv6Unreachable: false,
+      code: "DB_UNCONFIGURED",
+      hint: "DATABASE_URL is not set. Configure Supabase PostgreSQL Session Pooler URL in environment variables.",
+      publicMessage: "Authentication database is not configured yet.",
+    };
+  }
+
+  return {
+    isDatabaseError,
+    isConnectivityError,
+    isIpv6Unreachable: false,
+    code: code || "UNKNOWN",
+    hint: "",
+    publicMessage: "An authentication database error occurred. Please try again shortly.",
+  };
+}
+
+export function safeLogDatabaseError(
+  context: string,
+  err: unknown,
+  connectionString: string | undefined = process.env.DATABASE_URL
+): DatabaseErrorDiagnostic {
+  const meta = inspectDatabaseUrl(connectionString);
+  const diag = describeDatabaseError(err, connectionString);
+  const safePayload: Record<string, unknown> = {
+    context,
+    code: diag.code,
+    host: meta.host || "unconfigured",
+    port: meta.port || null,
+    poolerMode: meta.poolerMode,
+    isDirectSupabaseHost: meta.isDirectSupabaseHost,
+  };
+  if (diag.hint) safePayload.hint = diag.hint;
+  console.error("[DB ERROR]", JSON.stringify(safePayload));
+  return diag;
+}
 
 export interface GmUserAccessRecord {
   id?: number;
@@ -48,31 +282,47 @@ export interface UserAccessStore {
   bootstrapAdmin(authUserId: string): Promise<GmUserAccessRecord>;
 }
 
-function buildPoolConfig(connectionString: string): PoolConfig {
+export function buildPoolConfig(connectionString: string): PoolConfig {
   let useSsl = false;
+  let strictSsl = process.env.DB_SSL_STRICT === "true";
+  let effectiveConnectionString = connectionString.trim();
+
   try {
-    const parsed = new URL(connectionString);
+    const parsed = new URL(effectiveConnectionString);
     const isLocalHost =
       parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
-    const sslMode = parsed.searchParams.get("sslmode");
+    const sslMode = parsed.searchParams.get("sslmode")?.toLowerCase();
+
     if (sslMode === "disable" || process.env.PGSSLMODE === "disable") {
       useSsl = false;
-    } else if (!isLocalHost || sslMode === "require" || sslMode === "verify-full") {
+    } else if (!isLocalHost || sslMode === "require" || sslMode === "verify-full" || sslMode === "verify-ca") {
       useSsl = true;
     }
+
+    if (sslMode === "verify-full") {
+      strictSsl = true;
+    }
+
+    // In pg v8.x, leaving sslmode=require in the URL triggers pg-connection-string's
+    // verify-full override and ignores rejectUnauthorized: false. Strip sslmode only when
+    // strict verification is not requested so Supabase Session Pooler works reliably.
+    if (useSsl && !strictSsl && parsed.searchParams.has("sslmode")) {
+      parsed.searchParams.delete("sslmode");
+      effectiveConnectionString = parsed.toString();
+    }
   } catch {
-    useSsl = connectionString.includes("supabase");
+    useSsl = effectiveConnectionString.includes("supabase");
   }
 
   return {
-    connectionString,
+    connectionString: effectiveConnectionString,
     max: Number(process.env.PG_POOL_MAX || 10),
     min: 0,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
     ssl: useSsl
       ? {
-          rejectUnauthorized: process.env.DB_SSL_STRICT === "true",
+          rejectUnauthorized: strictSsl,
         }
       : undefined,
   };
@@ -90,9 +340,16 @@ export function getPgPool(): Pool {
     );
   }
 
+  const meta = inspectDatabaseUrl(connectionString);
+  if (meta.isDirectSupabaseHost) {
+    console.warn(
+      `[DB CONFIG WARNING] DATABASE_URL points to Supabase direct host (${meta.host}:${meta.port}), which is IPv6-only unless the paid IPv4 add-on is enabled. On Render, use Supabase's IPv4 Session Pooler (aws-0-<region>.pooler.supabase.com:5432, username postgres.<project-ref>).`
+    );
+  }
+
   sharedPool = new Pool(buildPoolConfig(connectionString));
   sharedPool.on("error", (err) => {
-    console.error("[PG POOL ERROR] Unexpected idle client error:", err.message);
+    safeLogDatabaseError("pg-pool-idle", err, connectionString);
   });
   return sharedPool;
 }
@@ -117,32 +374,49 @@ export function getPgPoolForAuth(): Pool {
     connectionTimeoutMillis: 500,
   });
   sharedPool.on("error", (err) => {
-    console.error("[PG POOL ERROR]", err.message);
+    safeLogDatabaseError("pg-pool-placeholder", err, undefined);
   });
   return sharedPool;
 }
 
-export async function checkDatabaseConnectivity(): Promise<{
-  connected: boolean;
-  configured: boolean;
-  error?: string;
-}> {
+export async function checkDatabaseConnectivity(): Promise<DatabaseHealthCheckResult> {
+  const meta = inspectDatabaseUrl();
   if (!isDatabaseConfigured()) {
     return {
       connected: false,
       configured: false,
+      poolerType: "none",
+      errorCode: "DB_UNCONFIGURED",
+      hint: "Set DATABASE_URL to your Supabase IPv4 Session Pooler connection string (port 5432).",
       error: "DATABASE_URL is not configured",
     };
   }
+  const start = Date.now();
   try {
     const pool = getPgPool();
     await pool.query("SELECT 1");
-    return { connected: true, configured: true };
-  } catch (err: any) {
+    return {
+      connected: true,
+      configured: true,
+      host: meta.host,
+      port: meta.port,
+      poolerType: meta.poolerMode,
+      isDirectSupabaseHost: meta.isDirectSupabaseHost,
+      latencyMs: Date.now() - start,
+    };
+  } catch (err: unknown) {
+    const diag = safeLogDatabaseError("health-check", err);
     return {
       connected: false,
       configured: true,
-      error: err?.message || "Database connectivity check failed",
+      host: meta.host,
+      port: meta.port,
+      poolerType: meta.poolerMode,
+      isDirectSupabaseHost: meta.isDirectSupabaseHost,
+      latencyMs: Date.now() - start,
+      errorCode: diag.code,
+      hint: diag.hint || undefined,
+      error: diag.publicMessage,
     };
   }
 }

@@ -11,9 +11,12 @@ import {
 import { normalizeRole, sanitizeUserForClient } from "./auth/permissions";
 import {
   checkDatabaseConnectivity,
+  describeDatabaseError,
   getPgPool,
   getUserAccessStore,
   LegacyAccountConflictError,
+  safeLogDatabaseError,
+  type DatabaseHealthCheckResult,
   type UserAccessStore,
 } from "./db/pool";
 import { isDatabaseConfigured } from "./config/env";
@@ -52,7 +55,7 @@ export interface CreateServerAppOptions {
   authInstance?: typeof defaultAuth;
   accessStore?: UserAccessStore;
   authMiddlewares?: ReturnType<typeof createAuthMiddlewareFactory>;
-  checkDbFn?: () => Promise<{ connected: boolean; configured: boolean; error?: string }>;
+  checkDbFn?: () => Promise<Partial<DatabaseHealthCheckResult> & { connected: boolean; configured: boolean }>;
   enableRateLimit?: boolean;
   serveFrontend?: boolean;
 }
@@ -78,18 +81,37 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   app.get("/healthz", async (_req, res) => {
     const dbState = await checkDb();
     const isProd = process.env.NODE_ENV === "production";
-    if (!dbState.connected && (isProd || dbState.configured)) {
-      return res.status(503).json({
-        status: "degraded",
-        database: dbState.configured ? "disconnected" : "unconfigured",
-        timestamp: new Date().toISOString(),
-      });
-    }
-    return res.status(200).json({
+    const dbStatus = dbState.connected
+      ? "connected"
+      : dbState.configured
+      ? "disconnected"
+      : "unconfigured";
+
+    const payload = {
       status: dbState.connected ? "ok" : "degraded",
-      database: dbState.connected ? "connected" : "unconfigured",
+      app: "ok",
+      database: dbStatus,
+      checks: {
+        app: { status: "ok" },
+        database: {
+          status: dbStatus,
+          configured: dbState.configured,
+          host: dbState.host,
+          port: dbState.port,
+          poolerType: dbState.poolerType,
+          isDirectSupabaseHost: dbState.isDirectSupabaseHost,
+          latencyMs: dbState.latencyMs,
+          errorCode: dbState.errorCode,
+          hint: dbState.hint,
+        },
+      },
       timestamp: new Date().toISOString(),
-    });
+    };
+
+    if (!dbState.connected && (isProd || dbState.configured)) {
+      return res.status(503).json(payload);
+    }
+    return res.status(200).json(payload);
   });
 
   // Rate limiting on auth and sensitive mutation routes
@@ -118,14 +140,68 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   const authInstance = options.authInstance || defaultAuth;
   const authHandler = options.authHandler || toNodeHandler(authInstance);
   app.all("/api/auth/*", async (req, res, next) => {
-    if (!options.authHandler && !options.authInstance && !isDatabaseConfigured()) {
-      return res.status(503).json({
-        error: "Supabase DATABASE_URL is not configured. Configure PostgreSQL before signing in.",
-      });
+    const usingDefaultAuth = !options.authHandler && !options.authInstance;
+    const authPath = req.path.toLowerCase();
+
+    if (usingDefaultAuth) {
+      if (!isDatabaseConfigured()) {
+        return res.status(503).json({
+          code: "DB_UNCONFIGURED",
+          message: "Authentication database is not configured yet.",
+          error: "Supabase DATABASE_URL is not configured. Configure PostgreSQL before signing in.",
+        });
+      }
+
+      if (req.method === "POST" && authPath === "/api/auth/sign-in/social") {
+        const gClientId = process.env.GOOGLE_CLIENT_ID?.trim() || "";
+        const gClientSecret = process.env.GOOGLE_CLIENT_SECRET?.trim() || "";
+        const placeholderRe = /^(MY_|YOUR_|REPLACE_|CHANGEME|example)/i;
+        if (
+          !gClientId ||
+          !gClientSecret ||
+          placeholderRe.test(gClientId) ||
+          placeholderRe.test(gClientSecret)
+        ) {
+          return res.status(503).json({
+            code: "GOOGLE_OAUTH_NOT_CONFIGURED",
+            message:
+              "Google Sign-In is not configured on the server yet (missing GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET).",
+          });
+        }
+      }
+
+      if (
+        req.method === "POST" &&
+        (authPath === "/api/auth/sign-in/social" ||
+          authPath === "/api/auth/sign-in/email" ||
+          authPath === "/api/auth/sign-up/email")
+      ) {
+        const dbState = await checkDb();
+        if (!dbState.connected) {
+          return res.status(503).json({
+            code: dbState.errorCode || "DATABASE_UNREACHABLE",
+            message:
+              dbState.error ||
+              "Authentication database is currently unreachable. Please try again later.",
+          });
+        }
+      }
     }
+
     try {
       return await authHandler(req, res, next);
     } catch (err) {
+      const diag = describeDatabaseError(err);
+      if (diag.isDatabaseError) {
+        safeLogDatabaseError(`auth-route:${req.method}:${authPath}`, err);
+        if (req.method === "GET" && authPath.startsWith("/api/auth/callback/")) {
+          return res.redirect("/?error=database_unreachable");
+        }
+        return res.status(503).json({
+          code: diag.code,
+          message: diag.publicMessage,
+        });
+      }
       return next(err);
     }
   });
