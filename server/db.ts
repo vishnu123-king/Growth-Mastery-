@@ -801,6 +801,70 @@ class Database {
     return user;
   }
 
+  /**
+   * Synchronizes an authenticated Better Auth identity with db.json application data.
+   * Uses the resolved appUserId (legacy_user_id if explicitly claimed, otherwise auth_user_id)
+   * so unlinked OAuth registrations NEVER implicitly overwrite or claim existing legacy users by email.
+   */
+  public ensureSyncedAppUser(params: {
+    id: string;
+    email: string;
+    name: string;
+    role: UserRole;
+    disabled?: boolean;
+  }): User {
+    let existing = this.getUserById(params.id);
+    if (existing) {
+      let changed = false;
+      if (existing.role !== params.role) {
+        existing.role = params.role;
+        changed = true;
+      }
+      if (params.disabled !== undefined && Boolean(existing.disabled) !== params.disabled) {
+        existing.disabled = params.disabled;
+        changed = true;
+      }
+      if (params.name && existing.name !== params.name) {
+        existing.name = params.name;
+        changed = true;
+      }
+      if (changed) this.save();
+      return existing;
+    }
+
+    const synced: User = {
+      id: params.id,
+      email: params.email,
+      name: params.name,
+      role: params.role || "student",
+      learningPreferences: "I prefer step-by-step documentation and interactive diagnostics.",
+      createdAt: new Date().toISOString(),
+      disabled: Boolean(params.disabled),
+    };
+    this.enrollStudentInGlobalCourses(synced);
+    this.data.users.push(synced);
+    this.save();
+    return synced;
+  }
+
+  /**
+   * Verifies ownership proof of a legacy db.json account using its stored password hash
+   * before linking it to an authenticated Better Auth identity.
+   */
+  public verifyLegacyAccountOwnership(email: string, password: string): User | null {
+    const cleanEmail = String(email || "").trim().toLowerCase();
+    const user = this.data.users.find(
+      (u) => u.email.toLowerCase() === cleanEmail && !u.id.startsWith("ba-")
+    );
+    if (!user || !user.passwordHash || !password) return null;
+
+    const incoming = Buffer.from(hashPassword(password), "hex");
+    const stored = Buffer.from(user.passwordHash, "hex");
+    if (incoming.length !== stored.length) return null;
+    if (!crypto.timingSafeEqual(incoming, stored)) return null;
+    return user;
+  }
+
   // Admin User CRUD Operations
   public adminCreateUser(params: { name: string; email: string; password?: string; role: UserRole; learningPreferences?: string }): User {
     const existing = this.getUserByEmail(params.email);

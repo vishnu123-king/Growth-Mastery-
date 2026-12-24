@@ -11,6 +11,12 @@ export interface User {
   disabled?: boolean;
   featuresDisabled?: string[];
   enrolledCourseIds?: string[];
+  authUserId?: string;
+  legacyUserId?: string;
+  pendingClaimRole?: UserRole;
+  pendingClaimLegacyId?: string;
+  emailVerified?: boolean;
+  image?: string;
 }
 
 export interface StudentProfile {

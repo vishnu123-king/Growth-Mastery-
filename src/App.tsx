@@ -20,12 +20,29 @@ import {
   Menu, X
 } from "lucide-react";
 import { AuthPage } from "./components/AuthPage";
+import { authClient, useAuthSession } from "./lib/auth-client";
 import { apiFetch } from "./lib/api";
 import logoUrl from "./assets/images/growth_mastery_logo_purple_1791037785600.jpg";
 
 export default function App() {
+  const { data: betterAuthSession, isPending: isSessionPending } = useAuthSession();
   const [currentUser, setCurrentUser] = useState<User | null>(null);
-  const [activeTab, setActiveTab] = useState<string>("courses");
+  const [authError, setAuthError] = useState<string>(() => {
+    if (typeof window === "undefined") return "";
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get("error");
+    if (!err) return "";
+    if (err === "account_not_linked") {
+      return "An account with this email already exists and is not linked to Google yet. Sign in with your original method first, then explicitly link Google.";
+    }
+    return `Authentication error: ${err.replace(/_/g, " ")}`;
+  });
+  const [activeTab, setActiveTab] = useState<string>(() => {
+    if (typeof window !== "undefined" && window.location.pathname === "/dashboard") {
+      return "dashboard";
+    }
+    return "courses";
+  });
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [themeMode, setThemeMode] = useState<'light' | 'dark'>(() => {
@@ -120,35 +137,49 @@ export default function App() {
     };
   }, [isAssessmentActive, features.enableStrictProctoring]);
 
-  // Initial user session and data initialization
+  // Synchronize Better Auth session with server-verified Growth-Mastery access profile
   useEffect(() => {
-    async function initUser() {
-      try {
-        const storedUid = localStorage.getItem("competency_user_id");
-        const explicitLogout = localStorage.getItem("explicit_logout");
+    if (isSessionPending) return;
 
-        if (explicitLogout === "true") {
+    let cancelled = false;
+    async function verifySessionProfile() {
+      if (!betterAuthSession?.user) {
+        if (!cancelled) {
           setCurrentUser(null);
           setLoading(false);
-          return;
         }
+        return;
+      }
 
+      try {
         const res = await apiFetch("/api/v1/auth/me");
         if (res.ok) {
           const user = await res.json();
-          setCurrentUser(user);
-          localStorage.setItem("competency_user_id", user.id);
-        } else if (storedUid) {
-          setCurrentUser(null);
+          if (!cancelled) {
+            setCurrentUser(user);
+            setAuthError("");
+          }
+        } else {
+          const errBody = await res.json().catch(() => ({}));
+          if (!cancelled) {
+            setCurrentUser(null);
+            if (res.status === 403 && errBody?.error) {
+              setAuthError(errBody.error);
+            }
+          }
         }
       } catch (err) {
         console.error("Session verification failed:", err);
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     }
-    initUser();
-  }, []);
+
+    verifySessionProfile();
+    return () => {
+      cancelled = true;
+    };
+  }, [isSessionPending, betterAuthSession?.user?.id]);
 
   // Fetch all domain & curriculum data once user is authenticated
   useEffect(() => {
@@ -194,11 +225,14 @@ export default function App() {
         if (feats) setFeatures(feats);
         setLearningPreferences(me.learningPreferences || "");
 
-        // Set default view based strictly on role
+        // Honor /dashboard callback redirect from Google OAuth, otherwise default by verified server role
+        const landedOnDashboard = typeof window !== "undefined" && window.location.pathname === "/dashboard";
         if (me.role === "admin") {
           setActiveTab("admin");
         } else if (me.role === "teacher") {
           setActiveTab("teacher");
+        } else if (landedOnDashboard) {
+          setActiveTab("dashboard");
         } else {
           setActiveTab("courses");
         }
@@ -214,12 +248,10 @@ export default function App() {
 
   const handleLogout = async () => {
     try {
-      await apiFetch("/api/v1/auth/logout", { method: "POST" });
+      await authClient.signOut({});
     } catch (e) {
-      console.error(e);
+      console.error("Sign out error:", e);
     }
-    localStorage.removeItem("competency_user_id");
-    localStorage.setItem("explicit_logout", "true");
     setCurrentUser(null);
     setDomains([]);
     setSummary(null);
@@ -409,7 +441,7 @@ export default function App() {
   }
 
   if (!currentUser) {
-    return <AuthPage onAuthSuccess={(user) => setCurrentUser(user)} />;
+    return <AuthPage onAuthSuccess={(user) => setCurrentUser(user)} initialError={authError} />;
   }
 
   const roleConfig = {

@@ -151,7 +151,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await apiFetch("/api/v1/auth/register-credentials", {
+      const res = await apiFetch("/api/v1/admin/users", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(newUserData)
