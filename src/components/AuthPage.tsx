@@ -186,7 +186,7 @@ export function AuthPage({ onAuthSuccess, initialError = "" }: AuthPageProps) {
   };
 
   return (
-    <div className="min-h-screen bg-[#151515] flex flex-col items-center justify-center p-4 selection:bg-[#C47C4A] selection:text-white relative">
+    <div className="min-h-screen min-h-[100dvh] bg-[#151515] flex flex-col items-center justify-center px-4 pt-16 pb-8 sm:py-6 selection:bg-[#C47C4A] selection:text-white relative">
       {/* Theme Toggle Button in Top Right */}
       <div className="absolute top-4 right-4 z-20">
         <button

@@ -423,7 +423,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
       {/* TAB 3: Gradebook */}
       {activeTab === 'gradebook' && (
         <div className="space-y-4">
-          <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-xs">
+          <div className="border border-slate-200 rounded-2xl overflow-x-auto bg-white shadow-xs">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
                 <tr>
@@ -480,7 +480,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
       {/* TAB 4: Exam Submissions */}
       {activeTab === 'submissions' && (
         <div className="space-y-4">
-          <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-xs">
+          <div className="border border-slate-200 rounded-2xl overflow-x-auto bg-white shadow-xs">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
                 <tr>
@@ -545,7 +545,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
       {/* TAB 5: Student Analysis & Remediation */}
       {activeTab === 'analysis' && (
         <div className="space-y-4">
-          <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-xs">
+          <div className="border border-slate-200 rounded-2xl overflow-x-auto bg-white shadow-xs">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
                 <tr>
@@ -614,7 +614,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
 
       {/* SCHEDULE EXAM MODAL */}
       {showCreateExamModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-lg w-full shadow-2xl space-y-5">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
@@ -757,7 +757,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
 
       {/* DELETE EXAM CONFIRMATION DIALOG */}
       {examToDelete && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
             <h3 className="font-bold text-slate-900 text-base">Delete Examination</h3>
             <p className="text-xs text-slate-600 leading-relaxed">
@@ -785,8 +785,8 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
 
       {/* INSPECT STUDENT REPORT DIALOG */}
       {selectedStudentReport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in">
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-2xl w-full shadow-2xl space-y-5 max-h-[85vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-2xl w-full shadow-2xl space-y-5 max-h-[85dvh] overflow-y-auto overscroll-contain my-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="font-bold text-slate-900 text-lg">Student Academic Transcript</h3>

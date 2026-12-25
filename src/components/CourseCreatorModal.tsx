@@ -242,8 +242,8 @@ export const CourseCreatorModal: React.FC<CourseCreatorModalProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs fade-in">
-      <div className="bg-white dark:bg-[#1B1B1B] border border-stone-200 dark:border-[#2C2C2C] rounded-2xl p-6 sm:p-7 max-w-2xl w-full shadow-2xl space-y-5 max-h-[90vh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
+      <div className="bg-white dark:bg-[#1B1B1B] border border-stone-200 dark:border-[#2C2C2C] rounded-2xl p-6 sm:p-7 max-w-2xl w-full shadow-2xl space-y-5 max-h-[90dvh] overflow-y-auto overscroll-contain my-auto">
         {/* Header */}
         <div className="flex items-start justify-between gap-3 border-b border-stone-200 dark:border-[#2C2C2C] pb-3.5">
           <div>
@@ -512,7 +512,7 @@ export const CourseCreatorModal: React.FC<CourseCreatorModalProps> = ({
                 </span>
               </div>
 
-              <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
+              <div className="space-y-2.5 max-h-60 overflow-y-auto overscroll-contain pr-1">
                 {generatedModules.map((mod, idx) => (
                   <div
                     key={idx}
@@ -581,7 +581,7 @@ export const CourseCreatorModal: React.FC<CourseCreatorModalProps> = ({
                   <span>No web resources attached yet. Click Refresh Web Search to find free resources online.</span>
                 </div>
               ) : (
-                <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                <div className="space-y-2 max-h-48 overflow-y-auto overscroll-contain pr-1">
                   {discoveredResources.map((resItem, rIdx) => (
                     <div
                       key={rIdx}

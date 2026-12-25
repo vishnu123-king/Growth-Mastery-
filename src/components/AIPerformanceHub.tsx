@@ -326,7 +326,7 @@ export const AIPerformanceHub: React.FC = () => {
           <h3 className="text-sm font-bold text-stone-900">Recent Generation Telemetry</h3>
           <span className="text-xs text-stone-500 font-mono">Showing latest {Math.min(15, logs.length)} events</span>
         </div>
-        <div className="border border-stone-200 rounded-2xl overflow-hidden bg-white shadow-xs">
+        <div className="border border-stone-200 rounded-2xl overflow-x-auto bg-white shadow-xs">
           <table className="w-full text-left text-xs">
             <thead className="bg-stone-50 text-stone-600 font-bold border-b border-stone-200">
               <tr>

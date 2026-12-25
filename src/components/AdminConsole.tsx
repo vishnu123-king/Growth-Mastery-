@@ -702,7 +702,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
             </button>
           </div>
 
-          <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-xs">
+          <div className="border border-slate-200 rounded-2xl overflow-x-auto bg-white shadow-xs">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
                 <tr>
@@ -1016,7 +1016,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
             </div>
           </div>
 
-          <div className="border border-slate-200 rounded-2xl overflow-hidden bg-white shadow-xs">
+          <div className="border border-slate-200 rounded-2xl overflow-x-auto bg-white shadow-xs">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
                 <tr>
@@ -1112,7 +1112,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
 
       {/* MODAL: ASSIGN STUDENTS TO COURSE */}
       {showAssignCourseModal && selectedCourseForAssign && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-5">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
@@ -1122,7 +1122,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
               <button type="button" onClick={() => setShowAssignCourseModal(false)} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
             </div>
 
-            <div className="max-h-60 overflow-y-auto space-y-2 border border-slate-200 rounded-xl p-3 bg-slate-50">
+            <div className="max-h-60 overflow-y-auto overscroll-contain space-y-2 border border-slate-200 rounded-xl p-3 bg-slate-50">
               {allStudents.map(student => {
                 const isSelected = selectedStudentIdsForCourse.includes(student.id);
                 return (
@@ -1170,7 +1170,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
 
       {/* MODAL: ASSIGN STUDENTS TO EXAM */}
       {showAssignExamModal && selectedExamForAssign && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-5">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
@@ -1180,7 +1180,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
               <button type="button" onClick={() => setShowAssignExamModal(false)} className="text-slate-400 hover:text-slate-600 font-bold">✕</button>
             </div>
 
-            <div className="max-h-60 overflow-y-auto space-y-2 border border-slate-200 rounded-xl p-3 bg-slate-50">
+            <div className="max-h-60 overflow-y-auto overscroll-contain space-y-2 border border-slate-200 rounded-xl p-3 bg-slate-50">
               {allStudents.map(student => {
                 const isSelected = selectedStudentIdsForExam.includes(student.id);
                 return (
@@ -1228,7 +1228,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
 
       {/* MODAL: ADD USER */}
       {showAddUserModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-bold text-slate-900 text-lg">Create User Account</h3>
@@ -1307,7 +1307,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
 
       {/* MODAL: EDIT USER */}
       {showEditUserModal && selectedUserForEdit && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-md w-full shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-bold text-slate-900 text-lg">Edit User Profile</h3>
@@ -1372,7 +1372,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
 
       {/* MODAL: RESET PASSWORD */}
       {showPasswordModal && selectedUserForPassword && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 max-w-md w-full shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-bold text-slate-900 text-base">Reset Password</h3>
@@ -1430,7 +1430,7 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
 
       {/* MODAL: ADD ASSESSMENT */}
       {showAddAssessmentModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
           <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-lg w-full shadow-2xl space-y-4">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-bold text-slate-900 text-lg">Create Scheduled Examination</h3>
@@ -1547,8 +1547,8 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
 
       {/* MODAL: INSPECT TRANSCRIPT */}
       {inspectStudentReport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in">
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-2xl w-full shadow-2xl space-y-5 max-h-[85vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
+          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-2xl w-full shadow-2xl space-y-5 max-h-[85dvh] overflow-y-auto overscroll-contain my-auto">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
                 <h3 className="font-bold text-slate-900 text-lg">Student Academic Transcript</h3>

@@ -524,7 +524,7 @@ export const StudentCourses: React.FC<StudentCoursesProps> = ({
 
       {/* CREATE CUSTOM STUDY TRACK DIALOG POPUP */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 fade-in">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 fade-in overflow-y-auto overscroll-contain">
           <div className="bg-[#1B1B1B] border border-[#2C2C2C] p-6 sm:p-7 max-w-md w-full rounded-2xl shadow-2xl space-y-5">
             <div className="flex items-center justify-between border-b border-[#2C2C2C] pb-3">
               <div>

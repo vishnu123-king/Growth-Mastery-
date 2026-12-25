@@ -100,6 +100,16 @@ export default function App() {
   const [showAssessmentWarning, setShowAssessmentWarning] = useState<boolean>(false);
   const [assessmentWarningReason, setAssessmentWarningReason] = useState<string>("");
 
+  // Lock background page scroll only while the mobile navigation drawer is open
+  useEffect(() => {
+    if (!isMobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isMobileMenuOpen]);
+
   const handleTabClick = (targetTab: string) => {
     setIsMobileMenuOpen(false);
     if (isAssessmentActive) {
@@ -111,6 +121,9 @@ export default function App() {
       setActiveTab("assessment");
     } else {
       setActiveTab(targetTab);
+    }
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "auto" });
     }
   };
 
@@ -651,22 +664,22 @@ export default function App() {
   );
 
   return (
-    <div className="min-h-screen bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)] flex font-sans selection:bg-[#C47C4A] selection:text-white" id="application-container">
+    <div className="min-h-screen min-h-[100dvh] bg-[var(--color-bg-canvas)] text-[var(--color-text-primary)] flex font-sans selection:bg-[#C47C4A] selection:text-white" id="application-container">
       
       {/* ==================================================================== */}
       {/* MOBILE DRAWER (SLIDE-OUT MENU FOR <= 1024px VIEWPORTS)               */}
       {/* ==================================================================== */}
       {isMobileMenuOpen && (
         <div 
-          className="fixed inset-0 z-50 bg-black/75 lg:hidden transition-opacity"
+          className="fixed inset-0 z-50 bg-black/75 lg:hidden transition-opacity touch-none"
           onClick={() => setIsMobileMenuOpen(false)}
           aria-hidden="true"
         />
       )}
 
       <div 
-        className={`fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] bg-white dark:bg-[#1B1B1B] border-r border-stone-200 dark:border-[#2C2C2C] shadow-2xl flex flex-col transform transition-transform duration-200 ease-out lg:hidden ${
-          isMobileMenuOpen ? "translate-x-0" : "-translate-x-full"
+        className={`fixed inset-y-0 left-0 z-50 h-[100dvh] w-72 max-w-[85vw] bg-white dark:bg-[#1B1B1B] border-r border-stone-200 dark:border-[#2C2C2C] shadow-2xl flex flex-col transform transition-transform duration-200 ease-out lg:hidden ${
+          isMobileMenuOpen ? "translate-x-0 pointer-events-auto visible" : "-translate-x-full pointer-events-none invisible"
         }`}
         role="dialog"
         aria-modal="true"
@@ -715,7 +728,7 @@ export default function App() {
         </div>
 
         {/* Navigation items scrollable list */}
-        <div className="flex-1 overflow-y-auto">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
           {renderNavLinks(true)}
         </div>
 
@@ -763,7 +776,7 @@ export default function App() {
       {/* ==================================================================== */}
       {/* DESKTOP SIDEBAR (>= 1024px VIEWPORTS)                                */}
       {/* ==================================================================== */}
-      <aside className="hidden lg:flex lg:w-64 border-r border-stone-200 dark:border-[#2C2C2C] bg-white dark:bg-[#1B1B1B] flex-col shrink-0 sticky top-0 h-screen overflow-y-auto">
+      <aside className="hidden lg:flex lg:w-64 border-r border-stone-200 dark:border-[#2C2C2C] bg-white dark:bg-[#1B1B1B] flex-col shrink-0 sticky top-0 h-[100dvh] overflow-y-auto overscroll-contain">
         <div className="p-5 border-b border-stone-200 dark:border-[#2C2C2C]">
           <div className="flex items-center gap-3">
             <div className="w-8 h-8 rounded-lg bg-stone-100 dark:bg-[#242424] border border-stone-200 dark:border-[#2C2C2C] p-0.5 flex items-center justify-center shrink-0">
@@ -913,8 +926,8 @@ export default function App() {
           </div>
         </header>
 
-        {/* 14. Edge-to-edge customizable layout section */}
-        <div className="flex-1 overflow-y-auto min-h-0 bg-[var(--color-bg-canvas)]">
+        {/* Single unified document-level vertical scroll for both PC and mobile */}
+        <main className="flex-1 min-w-0 bg-[var(--color-bg-canvas)]">
           
           {/* Strict single-tab proctoring warning block */}
           {showAssessmentWarning && (
@@ -1049,7 +1062,7 @@ export default function App() {
               <AIPerformanceHub />
             )}
           </div>
-        </div>
+        </main>
       </div>
 
       {/* ==================================================================== */}

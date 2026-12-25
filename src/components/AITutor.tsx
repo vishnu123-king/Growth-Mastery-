@@ -535,7 +535,7 @@ export const AITutor: React.FC = () => {
 
   return (
     <div
-      className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:h-[calc(100vh-140px)] min-h-[640px] max-h-[860px]"
+      className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:h-[calc(100dvh-140px)] lg:min-h-[640px] lg:max-h-[860px]"
       id="ai-tutor-container"
     >
       {/* Left Sidebar: Threads + Automatic Enrolled Courses & Assessment Context */}
@@ -564,7 +564,7 @@ export const AITutor: React.FC = () => {
 
         {/* Scrollable Thread List */}
         <div
-          className="space-y-2 overflow-y-auto min-h-[140px] flex-1 pr-1"
+          className="space-y-2 overflow-y-auto max-h-[240px] lg:max-h-none min-h-[120px] flex-1 pr-1 lg:overscroll-contain"
           id="tutor-conversations-list"
         >
           {conversations.length === 0 ? (
@@ -831,7 +831,7 @@ export const AITutor: React.FC = () => {
           ref={messagesContainerRef}
           onScroll={handleMessagesScroll}
           id="tutor-messages-scroll"
-          className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-2 scroll-smooth"
+          className="flex-1 min-h-[300px] max-h-[60dvh] lg:min-h-0 lg:max-h-none overflow-y-auto lg:overscroll-contain space-y-4 pr-2 scroll-smooth"
         >
           {activeConv?.messages && activeConv.messages.length > 0 ? (
             activeConv.messages.map((msg) => {
