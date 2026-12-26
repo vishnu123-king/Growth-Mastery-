@@ -34,6 +34,12 @@ import { aiConfigManager } from "./ai/config";
 import { AIProviderFactory } from "./ai/factory";
 import { practiceSourcesStore } from "./practice_sources";
 import { masteryService } from "./mastery/mastery.service";
+import {
+  buildPublicUserProfile,
+  listProfileDirectory,
+  ProfileValidationError,
+  sanitizeProfileUpdate,
+} from "./profiles/profile.service";
 
 // Security helper: strip answer keys and explanations from active assessments
 function toStudentSafeAssessment(assessment: any) {
@@ -1208,6 +1214,67 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       }
     }
   );
+
+  // ==================== STUDENT & TEACHER PROFILES ====================
+
+  app.get("/api/v1/profiles", (req: AuthenticatedRequest, res) => {
+    const role = typeof req.query.role === "string" ? req.query.role : "all";
+    const query = typeof req.query.q === "string" ? req.query.q : "";
+    const profiles = listProfileDirectory({ role, query });
+    return res.json({ profiles });
+  });
+
+  app.get("/api/v1/profiles/me", (req: AuthenticatedRequest, res) => {
+    const user = db.getUserById(req.appUserId!);
+    if (!user || user.disabled) {
+      return res.status(404).json({ error: "Profile not found." });
+    }
+    const profile = buildPublicUserProfile(user, {
+      userId: req.appUserId!,
+      role: req.userAccess!.role,
+    });
+    return res.json(profile);
+  });
+
+  app.patch("/api/v1/profiles/me", (req: AuthenticatedRequest, res) => {
+    const user = db.getUserById(req.appUserId!);
+    if (!user || user.disabled) {
+      return res.status(404).json({ error: "Profile not found." });
+    }
+    try {
+      const patch = sanitizeProfileUpdate(req.body, user.role);
+      const updated = db.updateUserProfile(user.id, patch);
+      if (!updated) {
+        return res.status(404).json({ error: "Profile not found." });
+      }
+      const profile = buildPublicUserProfile(updated, {
+        userId: req.appUserId!,
+        role: req.userAccess!.role,
+      });
+      return res.json(profile);
+    } catch (err: any) {
+      if (err instanceof ProfileValidationError) {
+        return res.status(400).json({ error: err.message });
+      }
+      return res.status(500).json({ error: "Failed to update profile." });
+    }
+  });
+
+  app.get("/api/v1/profiles/:userId", (req: AuthenticatedRequest, res) => {
+    const targetUserId = String(req.params.userId || "").trim();
+    if (!targetUserId) {
+      return res.status(400).json({ error: "userId parameter is required." });
+    }
+    const targetUser = db.getUserById(targetUserId);
+    if (!targetUser || targetUser.disabled) {
+      return res.status(404).json({ error: "Profile not found." });
+    }
+    const profile = buildPublicUserProfile(targetUser, {
+      userId: req.appUserId!,
+      role: req.userAccess!.role,
+    });
+    return res.json(profile);
+  });
 
   // ==================== SKILL GAPS, RECOMMENDATIONS & PROGRESS ====================
 

@@ -806,6 +806,39 @@ class Database {
     return user;
   }
 
+  public updateUserProfile(
+    userId: string,
+    patch: {
+      headline?: string;
+      bio?: string;
+      location?: string;
+      githubUrl?: string;
+      linkedinUrl?: string;
+      department?: string;
+      experienceYears?: number;
+      qualifications?: string[];
+      achievements?: string[];
+      specializations?: string[];
+    }
+  ): User | undefined {
+    const user = this.getUserById(userId);
+    if (!user) return undefined;
+
+    if ("headline" in patch) user.headline = patch.headline;
+    if ("bio" in patch) user.bio = patch.bio;
+    if ("location" in patch) user.location = patch.location;
+    if ("githubUrl" in patch) user.githubUrl = patch.githubUrl;
+    if ("linkedinUrl" in patch) user.linkedinUrl = patch.linkedinUrl;
+    if ("department" in patch) user.department = patch.department;
+    if ("experienceYears" in patch) user.experienceYears = patch.experienceYears;
+    if ("qualifications" in patch) user.qualifications = patch.qualifications;
+    if ("achievements" in patch) user.achievements = patch.achievements;
+    if ("specializations" in patch) user.specializations = patch.specializations;
+
+    this.save();
+    return user;
+  }
+
   /**
    * Synchronizes an authenticated Better Auth identity with db.json application data.
    * Uses the resolved appUserId (legacy_user_id if explicitly claimed, otherwise auth_user_id)

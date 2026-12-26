@@ -15,12 +15,14 @@ import { AdminConsole } from "./components/AdminConsole";
 import { TeacherPortal } from "./components/TeacherPortal";
 import { StudentCourses } from "./components/StudentCourses";
 import { StudentMasteryProfile } from "./components/StudentMasteryProfile";
+import { ProfileDirectory } from "./components/ProfileDirectory";
+import { ProfilePage } from "./components/ProfilePage";
 import { BadgeStatusItem } from "./types";
 import { MasteryBadge } from "./components/MasteryBadge";
 import { 
   LayoutDashboard, BookMarked, TrendingUp, Award, Settings, Loader2, MessageSquare, 
   Activity, LogOut, Briefcase, BookOpen, Sparkles, ChevronRight, Sun, Moon, Globe, UserCog, AlertCircle, ShieldAlert,
-  Menu, X, Grid3X3
+  Menu, X, Grid3X3, Users, UserCircle2
 } from "lucide-react";
 import { AuthPage } from "./components/AuthPage";
 import { authClient, useAuthSession } from "./lib/auth-client";
@@ -106,6 +108,14 @@ export default function App() {
   // Skill Mastery refresh trigger & newly earned badge celebration notice
   const [masteryRefreshKey, setMasteryRefreshKey] = useState<number>(0);
   const [newlyEarnedBadges, setNewlyEarnedBadges] = useState<BadgeStatusItem[]>([]);
+
+  // Public Profile navigation state
+  const [selectedProfileUserId, setSelectedProfileUserId] = useState<string | null>(null);
+
+  const openUserProfile = (userId: string) => {
+    setSelectedProfileUserId(userId);
+    handleTabClick("profile");
+  };
 
   // Lock background page scroll only while the mobile navigation drawer is open
   useEffect(() => {
@@ -593,6 +603,28 @@ export default function App() {
           <span>Recommended Actions</span>
         </button>
 
+        <button
+          type="button"
+          onClick={() => handleTabClick("profiles")}
+          className={`w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2.5 cursor-pointer min-h-[44px] ${
+            activeTab === "profiles" || activeTab === "profile" ? activeClass : inactiveClass
+          }`}
+        >
+          <Users size={16} className={activeTab === "profiles" || activeTab === "profile" ? "text-[#C47C4A]" : "text-stone-400 dark:text-[#78716C]"} />
+          <span>Profiles</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => openUserProfile(currentUser.id)}
+          className={`w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2.5 cursor-pointer min-h-[44px] ${
+            activeTab === "profile" && selectedProfileUserId === currentUser.id ? activeClass : inactiveClass
+          }`}
+        >
+          <UserCircle2 size={16} className={activeTab === "profile" && selectedProfileUserId === currentUser.id ? "text-[#C47C4A]" : "text-stone-400 dark:text-[#78716C]"} />
+          <span>My Profile</span>
+        </button>
+
         {/* Supplemental Tooling tabs */}
         <div className="pt-4 px-3 py-1.5 text-[11px] font-semibold text-stone-500 dark:text-[#78716C] uppercase tracking-wider font-mono block">
           Adaptive Utilities
@@ -779,10 +811,15 @@ export default function App() {
 
         {/* User Account & Logout in Drawer */}
         <div className="p-4 border-t border-stone-200 dark:border-[#2C2C2C] flex items-center justify-between gap-2 bg-stone-100 dark:bg-[#181818] pb-safe">
-          <div className="truncate min-w-0">
+          <button
+            type="button"
+            onClick={() => openUserProfile(currentUser.id)}
+            className="truncate min-w-0 text-left cursor-pointer hover:opacity-85 flex-1"
+            title="Open My Profile"
+          >
             <span className="text-xs font-medium text-stone-900 dark:text-[#F3EEE6] block truncate">{currentUser.name}</span>
             <span className="text-[11px] text-stone-500 dark:text-[#A8A29E] font-mono block truncate">{currentUser.email}</span>
-          </div>
+          </button>
           <button
             type="button"
             onClick={handleLogout}
@@ -858,10 +895,15 @@ export default function App() {
 
         {/* User Account Session Info & Logout */}
         <div className="p-4 border-t border-stone-200 dark:border-[#2C2C2C] flex items-center justify-between gap-2 bg-stone-100 dark:bg-[#181818]">
-          <div className="truncate min-w-0">
+          <button
+            type="button"
+            onClick={() => openUserProfile(currentUser.id)}
+            className="truncate min-w-0 text-left cursor-pointer hover:opacity-85 flex-1"
+            title="Open My Profile"
+          >
             <span className="text-xs font-medium text-stone-900 dark:text-[#F3EEE6] block truncate">{currentUser.name}</span>
             <span className="text-[11px] text-stone-500 dark:text-[#A8A29E] font-mono block truncate">{currentUser.email}</span>
-          </div>
+          </button>
           <button
             type="button"
             onClick={handleLogout}
@@ -981,7 +1023,8 @@ export default function App() {
             {activeTab === "teacher" && (currentUser.role === "teacher" || currentUser.role === "admin") && (
               <TeacherPortal 
                 currentUser={currentUser} 
-                onRefreshData={refreshAllState} 
+                onRefreshData={refreshAllState}
+                onViewProfile={openUserProfile}
               />
             )}
 
@@ -992,6 +1035,23 @@ export default function App() {
                 templates={templates}
                 currentUser={currentUser}
                 onRefreshData={refreshAllState}
+                onViewInstructorProfile={openUserProfile}
+              />
+            )}
+
+            {activeTab === "profiles" && (
+              <ProfileDirectory
+                currentUserId={currentUser.id}
+                onSelectProfile={openUserProfile}
+              />
+            )}
+
+            {activeTab === "profile" && (
+              <ProfilePage
+                profileUserId={selectedProfileUserId || currentUser.id}
+                onBack={() => handleTabClick("profiles")}
+                onOpenUserProfile={openUserProfile}
+                onPracticeCompetency={(competencyId) => handlePracticeGap(competencyId)}
               />
             )}
 
@@ -1210,7 +1270,7 @@ export default function App() {
             type="button"
             onClick={() => setIsMobileMenuOpen(true)}
             className={`flex flex-col items-center justify-center h-full min-h-[44px] cursor-pointer transition-colors ${
-              ["mastery", "recommendations", "practice-sources", "quiz", "ai-tutor", "ai-telemetry", "admin", "teacher"].includes(activeTab)
+              ["mastery", "profiles", "profile", "recommendations", "practice-sources", "quiz", "ai-tutor", "ai-telemetry", "admin", "teacher"].includes(activeTab)
                 ? "text-[#C47C4A] font-semibold" 
                 : "text-stone-600 dark:text-[#A8A29E] hover:text-stone-900 dark:hover:text-[#F3EEE6]"
             }`}

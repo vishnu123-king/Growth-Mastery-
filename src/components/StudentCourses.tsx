@@ -9,6 +9,7 @@ interface StudentCoursesProps {
   templates?: AssessmentTemplate[];
   currentUser?: User | null;
   onRefreshData?: () => void;
+  onViewInstructorProfile?: (userId: string) => void;
 }
 
 export const StudentCourses: React.FC<StudentCoursesProps> = ({
@@ -16,7 +17,8 @@ export const StudentCourses: React.FC<StudentCoursesProps> = ({
   onStartAssessment,
   templates = [],
   currentUser,
-  onRefreshData
+  onRefreshData,
+  onViewInstructorProfile,
 }) => {
   const [selectedCourse, setSelectedCourse] = useState<LearningDomain | null>(courses[0] || null);
   const [selectedCompetencies, setSelectedCompetencies] = useState<Competency[]>([]);
@@ -282,7 +284,17 @@ export const StudentCourses: React.FC<StudentCoursesProps> = ({
                         <BookOpen size={14} className="text-[#C47C4A]" />
                         <span className="uppercase tracking-wider font-semibold">Syllabus Overview</span>
                         <span className="text-[#444444]" aria-hidden="true">·</span>
-                        <span>{selectedCourse.instructor || "Faculty Director"}</span>
+                        {selectedCourse.instructorId && onViewInstructorProfile ? (
+                          <button
+                            type="button"
+                            onClick={() => onViewInstructorProfile(selectedCourse.instructorId!)}
+                            className="text-[#C47C4A] hover:text-[#D18958] underline underline-offset-2 cursor-pointer font-semibold"
+                          >
+                            {selectedCourse.instructor || "Faculty Director"}
+                          </button>
+                        ) : (
+                          <span>{selectedCourse.instructor || "Faculty Director"}</span>
+                        )}
                       </div>
                       <div>
                         {enrolled ? (

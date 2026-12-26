@@ -29,9 +29,10 @@ import {
 interface TeacherPortalProps {
   currentUser: User;
   onRefreshData?: () => void;
+  onViewProfile?: (userId: string) => void;
 }
 
-export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRefreshData }) => {
+export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRefreshData, onViewProfile }) => {
   const [activeTab, setActiveTab] = useState<'assessments' | 'courses' | 'gradebook' | 'submissions' | 'analysis'>('assessments');
   const [courses, setCourses] = useState<LearningDomain[]>([]);
   const [templates, setTemplates] = useState<AssessmentTemplate[]>([]);
@@ -482,14 +483,25 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
                           {rep.averageScore}%
                         </span>
                       </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <button
-                          type="button"
-                          onClick={() => openStudentTranscript(rep)}
-                          className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-lg text-xs font-bold cursor-pointer shadow-2xs"
-                        >
-                          Inspect Transcript
-                        </button>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          {onViewProfile && (
+                            <button
+                              type="button"
+                              onClick={() => onViewProfile(rep.student.id)}
+                              className="px-3 py-1.5 bg-[#C47C4A]/15 hover:bg-[#C47C4A]/25 text-[#C47C4A] border border-[#C47C4A]/40 rounded-lg text-xs font-bold cursor-pointer"
+                            >
+                              View Profile
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openStudentTranscript(rep)}
+                            className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-lg text-xs font-bold cursor-pointer shadow-2xs"
+                          >
+                            Inspect Transcript
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))

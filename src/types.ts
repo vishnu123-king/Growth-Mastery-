@@ -17,6 +17,16 @@ export interface User {
   pendingClaimLegacyId?: string;
   emailVerified?: boolean;
   image?: string;
+  headline?: string;
+  bio?: string;
+  location?: string;
+  githubUrl?: string;
+  linkedinUrl?: string;
+  qualifications?: string[];
+  achievements?: string[];
+  specializations?: string[];
+  department?: string;
+  experienceYears?: number;
 }
 
 export interface StudentProfile {
@@ -562,4 +572,117 @@ export interface StudentMasteryProfile {
   recommendedFocus: MasteryRecommendedFocus[];
   generatedAt: string;
 }
+
+export type TeacherBadgeId =
+  | 'curriculum_architect'
+  | 'assessment_builder'
+  | 'mentor_guide'
+  | 'grading_steward'
+  | 'verified_faculty'
+  | 'master_educator';
+
+export interface ProfileBadgeItem {
+  id: TeacherBadgeId;
+  name: string;
+  tier: BadgeTier;
+  description: string;
+  criteriaText: string;
+  earned: boolean;
+  evidenceSummary: string;
+  progressCurrent: number;
+  progressTarget: number;
+  progressPercent: number;
+}
+
+export interface StudentCompletedCourseSummary {
+  domainId: string;
+  domainName: string;
+  instructor?: string;
+  instructorId?: string;
+  attemptsCount: number;
+  bestScore: number;
+  masteryScore: number | null;
+  lastCompletedAt: string;
+}
+
+export interface TeacherCourseSummary {
+  domainId: string;
+  domainName: string;
+  description: string;
+  status?: 'active' | 'archived';
+  enrolledCount: number;
+  publishedExamsCount: number;
+}
+
+export interface UpdateOwnProfileInput {
+  headline?: string;
+  bio?: string;
+  location?: string;
+  githubUrl?: string;
+  linkedinUrl?: string;
+  department?: string;
+  experienceYears?: number;
+  qualifications?: string[];
+  achievements?: string[];
+  specializations?: string[];
+}
+
+export interface PublicUserProfile {
+  id: string;
+  name: string;
+  role: UserRole;
+  email?: string;
+  createdAt: string;
+  headline: string;
+  bio: string;
+  location: string;
+  githubUrl: string;
+  linkedinUrl: string;
+  isOwnProfile: boolean;
+  studentData?: {
+    enrolledCoursesCount: number;
+    coursesCompletedCount: number;
+    completedCourses: StudentCompletedCourseSummary[];
+    assessmentsCompletedCount: number;
+    assessments: MasteryAssessmentHistoryItem[];
+    badges: BadgeStatusItem[];
+    earnedBadgesCount: number;
+    totalBadgesCount: number;
+    mastery: StudentMasteryProfile;
+  };
+  teacherData?: {
+    department: string;
+    experienceYears?: number;
+    qualifications: string[];
+    achievements: string[];
+    specializations: string[];
+    coursesTaught: TeacherCourseSummary[];
+    badges: ProfileBadgeItem[];
+    earnedBadgesCount: number;
+    totalBadgesCount: number;
+    stats: {
+      coursesLedCount: number;
+      publishedExamsCount: number;
+      studentsReachedCount: number;
+      gradedSubmissionsCount: number;
+    };
+  };
+}
+
+export interface ProfileDirectoryEntry {
+  id: string;
+  name: string;
+  role: UserRole;
+  headline: string;
+  department?: string;
+  location: string;
+  githubUrl: string;
+  linkedinUrl: string;
+  earnedBadgesCount: number;
+  primaryMetricLabel: string;
+  primaryMetricValue: string;
+  secondaryMetricLabel: string;
+  secondaryMetricValue: string;
+}
+
 
