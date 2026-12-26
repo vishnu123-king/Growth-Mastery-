@@ -14,10 +14,13 @@ import { FreePracticeSources } from "./components/FreePracticeSources";
 import { AdminConsole } from "./components/AdminConsole";
 import { TeacherPortal } from "./components/TeacherPortal";
 import { StudentCourses } from "./components/StudentCourses";
+import { StudentMasteryProfile } from "./components/StudentMasteryProfile";
+import { BadgeStatusItem } from "./types";
+import { MasteryBadge } from "./components/MasteryBadge";
 import { 
   LayoutDashboard, BookMarked, TrendingUp, Award, Settings, Loader2, MessageSquare, 
   Activity, LogOut, Briefcase, BookOpen, Sparkles, ChevronRight, Sun, Moon, Globe, UserCog, AlertCircle, ShieldAlert,
-  Menu, X
+  Menu, X, Grid3X3
 } from "lucide-react";
 import { AuthPage } from "./components/AuthPage";
 import { authClient, useAuthSession } from "./lib/auth-client";
@@ -99,6 +102,10 @@ export default function App() {
   const forceSubmitRef = useRef<((reason?: string) => void) | null>(null);
   const [showAssessmentWarning, setShowAssessmentWarning] = useState<boolean>(false);
   const [assessmentWarningReason, setAssessmentWarningReason] = useState<string>("");
+
+  // Skill Mastery refresh trigger & newly earned badge celebration notice
+  const [masteryRefreshKey, setMasteryRefreshKey] = useState<number>(0);
+  const [newlyEarnedBadges, setNewlyEarnedBadges] = useState<BadgeStatusItem[]>([]);
 
   // Lock background page scroll only while the mobile navigation drawer is open
   useEffect(() => {
@@ -370,6 +377,10 @@ export default function App() {
     });
     if (!res.ok) throw new Error("Grading submission failed");
     const result = await res.json();
+    if (Array.isArray(result?.newlyEarnedBadges) && result.newlyEarnedBadges.length > 0) {
+      setNewlyEarnedBadges(result.newlyEarnedBadges);
+    }
+    setMasteryRefreshKey((prev) => prev + 1);
     await refreshAllState();
     return result;
   };
@@ -547,6 +558,17 @@ export default function App() {
         >
           <BookMarked size={16} className={activeTab === "assessment" ? "text-[#C47C4A]" : "text-stone-400 dark:text-[#78716C]"} />
           <span>Diagnostic Assessment</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleTabClick("mastery")}
+          className={`w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2.5 cursor-pointer min-h-[44px] ${
+            activeTab === "mastery" ? activeClass : inactiveClass
+          }`}
+        >
+          <Grid3X3 size={16} className={activeTab === "mastery" ? "text-[#C47C4A]" : "text-stone-400 dark:text-[#78716C]"} />
+          <span>Skill Mastery</span>
         </button>
 
         <button
@@ -973,6 +995,46 @@ export default function App() {
               />
             )}
 
+            {newlyEarnedBadges.length > 0 && (
+              <div className="p-4 sm:p-5 bg-[#1B1B1B] border border-[#D7B87B]/50 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 fade-in">
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div className="flex -space-x-2 shrink-0">
+                    {newlyEarnedBadges.slice(0, 3).map((b) => (
+                      <MasteryBadge key={b.id} badgeId={b.id} name={b.name} tier={b.tier} earned size="xs" />
+                    ))}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[11px] font-mono uppercase tracking-wider text-[#D7B87B] font-semibold">
+                      {newlyEarnedBadges.length === 1 ? "New Badge Unlocked" : `${newlyEarnedBadges.length} New Badges Unlocked`}
+                    </div>
+                    <p className="text-xs text-[#F3EEE6] font-medium truncate">
+                      {newlyEarnedBadges.map((b) => b.name).join(" · ")}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNewlyEarnedBadges([]);
+                      handleTabClick("mastery");
+                    }}
+                    className="btn-copper-primary text-xs"
+                  >
+                    <span>View Badges</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewlyEarnedBadges([])}
+                    className="p-2 text-[#A8A29E] hover:text-[#F3EEE6] cursor-pointer"
+                    aria-label="Dismiss badge notification"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            )}
+
             {activeTab === "dashboard" && (
               !isEnrolledInAny && isStudent ? (
                 renderLockedUnenrolledView("Learning Progress Dashboard", "Your learning progress dashboard tracks diagnostic scores, study statistics, and weak areas. To activate progress analytics, please select and enroll in a course from our directory.")
@@ -981,8 +1043,22 @@ export default function App() {
                   summary={summary || { overallCompetency: 0, topicScores: [], assessmentHistory: [], quizHistory: [], streakDays: 0, completedResourcesCount: 0 }} 
                   recommendations={recommendations} 
                   userName={currentUser.name}
-                  onNavigate={setActiveTab}
+                  onNavigate={handleTabClick}
                   onCompleteRec={handleCompleteRec}
+                  masteryRefreshKey={masteryRefreshKey}
+                />
+              )
+            )}
+
+            {activeTab === "mastery" && (
+              !isEnrolledInAny && isStudent ? (
+                renderLockedUnenrolledView("Skill Mastery Engine", "Your personal mastery heat map and collectible achievement badges unlock once you enroll in a course and complete assessments.")
+              ) : (
+                <StudentMasteryProfile
+                  mode="student"
+                  refreshKey={masteryRefreshKey}
+                  onStartAssessment={() => handleTabClick("assessment")}
+                  onPracticeCompetency={(competencyId) => handlePracticeGap(competencyId)}
                 />
               )
             )}
@@ -1134,7 +1210,7 @@ export default function App() {
             type="button"
             onClick={() => setIsMobileMenuOpen(true)}
             className={`flex flex-col items-center justify-center h-full min-h-[44px] cursor-pointer transition-colors ${
-              ["recommendations", "practice-sources", "quiz", "ai-tutor", "ai-telemetry", "admin", "teacher"].includes(activeTab)
+              ["mastery", "recommendations", "practice-sources", "quiz", "ai-tutor", "ai-telemetry", "admin", "teacher"].includes(activeTab)
                 ? "text-[#C47C4A] font-semibold" 
                 : "text-stone-600 dark:text-[#A8A29E] hover:text-stone-900 dark:hover:text-[#F3EEE6]"
             }`}

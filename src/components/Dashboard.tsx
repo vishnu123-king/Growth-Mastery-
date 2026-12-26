@@ -1,8 +1,10 @@
-import React from "react";
-import { ProgressSummary, Recommendation } from "../types";
+import React, { useEffect, useState } from "react";
+import { ProgressSummary, Recommendation, StudentMasteryProfile } from "../types";
+import { fetchMyMastery } from "../lib/MasteryBadgeService";
+import { MasteryBadge } from "./MasteryBadge";
 import { 
   ArrowRight, CheckCircle2, Calendar, ArrowUpRight, 
-  Sparkles, Globe, Target
+  Sparkles, Globe, Target, Award, Grid3X3
 } from "lucide-react";
 
 interface DashboardProps {
@@ -11,6 +13,7 @@ interface DashboardProps {
   userName?: string;
   onNavigate: (tab: string) => void;
   onCompleteRec: (id: string) => void;
+  masteryRefreshKey?: number;
 }
 
 export const Dashboard: React.FC<DashboardProps> = ({ 
@@ -18,10 +21,30 @@ export const Dashboard: React.FC<DashboardProps> = ({
   recommendations = [], 
   userName,
   onNavigate,
-  onCompleteRec
+  onCompleteRec,
+  masteryRefreshKey = 0,
 }) => {
   const activeWeakGaps = (summary?.topicScores || []).filter(t => t.level === "Weak");
   const activeRecommendations = (recommendations || []).filter(r => !r.completed);
+  const [mastery, setMastery] = useState<StudentMasteryProfile | null>(null);
+  const [masteryError, setMasteryError] = useState<boolean>(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setMasteryError(false);
+    fetchMyMastery()
+      .then((data) => {
+        if (!cancelled) setMastery(data);
+      })
+      .catch(() => {
+        if (!cancelled) setMasteryError(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [masteryRefreshKey, summary?.assessmentHistory?.length]);
+
+  const earnedBadges = (mastery?.badges || []).filter((b) => b.earned);
 
   return (
     <div className="space-y-8" id="student-dashboard">
@@ -40,7 +63,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
             </h1>
             
             <p className="text-sm text-[#D6D0C7] leading-relaxed">
-              Overall evaluated mastery level is at <strong className="text-[#F3EEE6] font-semibold">{summary?.overallCompetency || 0}%</strong>. Currently tracking <span className="text-[#D7B87B] font-semibold">{activeWeakGaps.length} target areas</span> requiring focused review.
+              {mastery && mastery.summary.overallMastery !== null ? (
+                <>
+                  Overall evaluated mastery level is at <strong className="text-[#F3EEE6] font-semibold">{mastery.summary.overallMastery}%</strong> ({mastery.summary.overallClassification}). Currently tracking <span className="text-[#D7B87B] font-semibold">{activeWeakGaps.length} target areas</span> requiring focused review.
+                </>
+              ) : (
+                <>
+                  Overall evaluated mastery level is at <strong className="text-[#F3EEE6] font-semibold">{summary?.overallCompetency || 0}%</strong>. Currently tracking <span className="text-[#D7B87B] font-semibold">{activeWeakGaps.length} target areas</span> requiring focused review.
+                </>
+              )}
             </p>
           </div>
 
@@ -56,10 +87,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
             
             <button
               type="button"
-              onClick={() => onNavigate("skill-gaps")}
+              onClick={() => onNavigate("mastery")}
               className="btn-charcoal-secondary text-xs"
             >
-              <span>Verify Skill Profile</span>
+              <Grid3X3 size={14} />
+              <span>View Mastery Heat Map</span>
             </button>
           </div>
         </div>
@@ -117,6 +149,119 @@ export const Dashboard: React.FC<DashboardProps> = ({
           </button>
         </div>
       </div>
+
+      {/* 2B. SKILL MASTERY & ACHIEVEMENT BADGES SNAPSHOT */}
+      {!masteryError && mastery && (
+        <section className="p-5 sm:p-6 bg-[#1B1B1B] border border-[#2C2C2C] rounded-2xl space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#262626] pb-3">
+            <div>
+              <h3 className="text-lg font-semibold text-[#F3EEE6] font-serif inline-flex items-center gap-2">
+                <Award size={18} className="text-[#D7B87B]" />
+                <span>Skill Mastery & Achievement Badges</span>
+              </h3>
+              <p className="text-xs text-[#A8A29E]">
+                {mastery.summary.assessedCompetencies} of {mastery.summary.totalCompetencies} competencies assessed · {mastery.earnedBadgesCount}/{mastery.totalBadgesCount} badges unlocked
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate("mastery")}
+              className="text-xs text-[#C47C4A] hover:text-[#D18958] font-semibold inline-flex items-center gap-1 cursor-pointer self-start sm:self-auto"
+            >
+              <span>Open Full Mastery Engine</span>
+              <ArrowRight size={13} />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center">
+            {/* Compact Competency Strip Heat Map */}
+            <div className="lg:col-span-7 space-y-2.5">
+              <div className="flex items-center justify-between text-[11px] font-mono text-[#78716C] uppercase tracking-wider">
+                <span>Competency Signal Grid</span>
+                <span className="tabular-nums">
+                  {mastery.summary.masteredCount} Mastered · {mastery.summary.developingCount} Developing · {mastery.summary.needsSupportCount} Needs Support
+                </span>
+              </div>
+              {mastery.competencies.length === 0 ? (
+                <p className="text-xs text-[#A8A29E]">No competencies configured yet.</p>
+              ) : (
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-2">
+                  {mastery.competencies.slice(0, 12).map((comp) => {
+                    const clsStyle =
+                      comp.classification === "Mastered"
+                        ? "bg-[#6D927A]/20 border-[#6D927A]/45 text-[#6D927A]"
+                        : comp.classification === "Developing"
+                        ? "bg-[#D7B87B]/20 border-[#D7B87B]/45 text-[#D7B87B]"
+                        : comp.classification === "Needs Support"
+                        ? "bg-[#D96B6B]/20 border-[#D96B6B]/45 text-[#D96B6B]"
+                        : "bg-[#242424] border-[#333333] text-[#78716C]";
+                    return (
+                      <button
+                        key={comp.competencyId}
+                        type="button"
+                        onClick={() => onNavigate("mastery")}
+                        title={`${comp.competencyName} — ${comp.masteryScore === null ? "Not Assessed" : `${comp.masteryScore}%`} (${comp.classification})`}
+                        className={`p-2 rounded-lg border text-left cursor-pointer hover:brightness-110 transition-all ${clsStyle}`}
+                      >
+                        <div className="text-[10px] text-[#F3EEE6] truncate font-medium">
+                          {comp.competencyName}
+                        </div>
+                        <div className="text-xs font-mono font-bold tabular-nums mt-0.5">
+                          {comp.masteryScore === null ? "—" : `${comp.masteryScore}%`}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Earned Badges Showcase */}
+            <div className="lg:col-span-5 lg:border-l lg:border-[#262626] lg:pl-5 space-y-2.5">
+              <div className="text-[11px] font-mono text-[#78716C] uppercase tracking-wider">
+                Earned Credentials ({earnedBadges.length}/{mastery.totalBadgesCount})
+              </div>
+              {earnedBadges.length === 0 ? (
+                <p className="text-xs text-[#A8A29E] leading-relaxed">
+                  Complete your first diagnostic assessment to earn the First Signal badge and initialize your mastery heat map.
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-center gap-3">
+                  {earnedBadges.slice(0, 5).map((badge) => (
+                    <button
+                      key={badge.id}
+                      type="button"
+                      onClick={() => onNavigate("mastery")}
+                      title={`${badge.name}: ${badge.evidenceSummary || badge.criteriaText}`}
+                      className="flex flex-col items-center gap-1 cursor-pointer group"
+                    >
+                      <MasteryBadge
+                        badgeId={badge.id}
+                        name={badge.name}
+                        tier={badge.tier}
+                        earned
+                        size="sm"
+                      />
+                      <span className="text-[10px] text-[#A8A29E] group-hover:text-[#F3EEE6] max-w-[66px] truncate">
+                        {badge.shortLabel}
+                      </span>
+                    </button>
+                  ))}
+                  {earnedBadges.length > 5 && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate("mastery")}
+                      className="text-xs font-mono text-[#C47C4A] hover:text-[#D18958] cursor-pointer"
+                    >
+                      +{earnedBadges.length - 5} more
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* 3. ASYMMETRICAL 2-COLUMN SECTION (65% / 35% composition) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 pt-2">

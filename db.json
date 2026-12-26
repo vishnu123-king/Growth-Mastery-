@@ -8091,5 +8091,7 @@
     "enableFreePracticeSources": true,
     "enableStudentRegistration": true,
     "enablePeerDiscussions": true
-  }
+  },
+  "earnedBadges": [],
+  "masterySnapshots": []
 }

@@ -28,6 +28,7 @@ import {
   TutorMissedQuestionSummary
 } from "../src/types";
 import { isAnswerCorrect, resolveCorrectAnswerText } from "../src/lib/grading";
+import type { EarnedBadgeRecord, StudentMasterySnapshot } from "./mastery/mastery.types";
 
 const DB_PATH = path.join(process.cwd(), "db.json");
 
@@ -48,6 +49,8 @@ export interface DatabaseSchema {
   aiGenerationLogs: AIGenerationLog[];
   aiTutorConversations: AITutorConversation[];
   featureFlags: FeatureFlags;
+  earnedBadges?: EarnedBadgeRecord[];
+  masterySnapshots?: StudentMasterySnapshot[];
 }
 
 const hashPassword = (pwd: string) => crypto.createHash("sha256").update(pwd).digest("hex");
@@ -555,7 +558,9 @@ class Database {
     quizAttempts: [],
     aiGenerationLogs: [],
     aiTutorConversations: [],
-    featureFlags: DEFAULT_FEATURE_FLAGS
+    featureFlags: DEFAULT_FEATURE_FLAGS,
+    earnedBadges: [],
+    masterySnapshots: []
   };
 
   constructor() {

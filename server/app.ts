@@ -33,6 +33,7 @@ import { AITutorService } from "./ai/tutor";
 import { aiConfigManager } from "./ai/config";
 import { AIProviderFactory } from "./ai/factory";
 import { practiceSourcesStore } from "./practice_sources";
+import { masteryService } from "./mastery/mastery.service";
 
 // Security helper: strip answer keys and explanations from active assessments
 function toStudentSafeAssessment(assessment: any) {
@@ -1130,14 +1131,83 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         });
       }
 
+      let newlyEarnedBadges: any[] = [];
+      let masterySummary: any = undefined;
+      try {
+        const evalResult = masteryService.evaluateAndPersistStudentMastery(assessment.studentId);
+        newlyEarnedBadges = evalResult.newlyEarnedBadges;
+        masterySummary = evalResult.profile.summary;
+      } catch (masteryErr) {
+        // Mastery/badge evaluation failure must NEVER invalidate a successfully graded assessment
+        console.error("[MASTERY ENGINE] Post-submission evaluation failed:", masteryErr);
+      }
+
       res.json({
         ...result,
         assessment,
+        newlyEarnedBadges,
+        masterySummary,
       });
     } catch (err: any) {
       res.status(400).json({ error: err.message });
     }
   });
+
+  // ==================== SKILL MASTERY ENGINE & ACHIEVEMENT BADGES ====================
+
+  app.get("/api/v1/mastery/badges", (_req, res) => {
+    res.json(masteryService.getBadgeCatalog());
+  });
+
+  app.get("/api/v1/mastery/me", (req: AuthenticatedRequest, res) => {
+    try {
+      const profile = masteryService.getStudentMasteryProfile(req.appUserId!);
+      return res.json(profile);
+    } catch (err: any) {
+      return res.status(404).json({ error: err?.message || "Student mastery profile not found." });
+    }
+  });
+
+  app.get("/api/v1/mastery/me/badges", (req: AuthenticatedRequest, res) => {
+    try {
+      const badges = masteryService.getStudentBadges(req.appUserId!);
+      return res.json(badges);
+    } catch (err: any) {
+      return res.status(404).json({ error: err?.message || "Student badge records not found." });
+    }
+  });
+
+  app.get(
+    "/api/v1/teacher/students/:studentId/mastery",
+    requireRole("teacher", "admin"),
+    (req: AuthenticatedRequest, res) => {
+      const targetStudentId = String(req.params.studentId || "").trim();
+      if (!targetStudentId) {
+        return res.status(400).json({ error: "studentId parameter is required." });
+      }
+
+      const targetUser = db.getUserById(targetStudentId);
+      if (!targetUser) {
+        return res.status(404).json({ error: "Student profile not found." });
+      }
+
+      const requesterRole = req.userAccess!.role;
+      if (requesterRole === "teacher") {
+        if (!masteryService.canTeacherViewStudent(req.appUserId!, targetStudentId)) {
+          return res.status(403).json({
+            error: "Access denied. You are not authorized to view this student's mastery profile.",
+          });
+        }
+      }
+
+      try {
+        const profile = masteryService.getStudentMasteryProfile(targetStudentId);
+        return res.json(profile);
+      } catch (err: any) {
+        return res.status(500).json({ error: err?.message || "Failed to evaluate student mastery." });
+      }
+    }
+  );
 
   // ==================== SKILL GAPS, RECOMMENDATIONS & PROGRESS ====================
 

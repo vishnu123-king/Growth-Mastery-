@@ -1,8 +1,11 @@
 import React, { useState, useEffect } from "react";
-import { User, LearningDomain, AssessmentTemplate, StudentAssessmentReport, Question } from "../types";
+import { User, LearningDomain, AssessmentTemplate, StudentAssessmentReport, Question, StudentMasteryProfile as StudentMasteryProfileData } from "../types";
 import { apiFetch } from "../lib/api";
+import { fetchStudentMasteryForTeacher } from "../lib/MasteryBadgeService";
 import { isAnswerCorrect, resolveCorrectAnswerText } from "../lib/grading";
 import { CourseCreatorModal } from "./CourseCreatorModal";
+import { StudentMasteryHeatMap } from "./StudentMasteryHeatMap";
+import { BadgeCollection } from "./BadgeCollection";
 import { 
   BookOpen, 
   FileCheck, 
@@ -67,11 +70,31 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
   // Delete Exam modal
   const [examToDelete, setExamToDelete] = useState<{ id: string; title: string } | null>(null);
 
-  // Inspect Student Modal
+  // Inspect Student Modal + Mastery Profile State
   const [selectedStudentReport, setSelectedStudentReport] = useState<StudentAssessmentReport | null>(null);
+  const [transcriptSection, setTranscriptSection] = useState<'overview' | 'heatmap' | 'domains' | 'badges' | 'history'>('overview');
+  const [studentMastery, setStudentMastery] = useState<StudentMasteryProfileData | null>(null);
+  const [studentMasteryLoading, setStudentMasteryLoading] = useState<boolean>(false);
+  const [studentMasteryError, setStudentMasteryError] = useState<string>("");
 
   // Create Course Modal (AI Curriculum Builder)
   const [showCreateCourseModal, setShowCreateCourseModal] = useState<boolean>(false);
+
+  const openStudentTranscript = async (report: StudentAssessmentReport) => {
+    setSelectedStudentReport(report);
+    setTranscriptSection('overview');
+    setStudentMastery(null);
+    setStudentMasteryError("");
+    setStudentMasteryLoading(true);
+    try {
+      const data = await fetchStudentMasteryForTeacher(report.student.id);
+      setStudentMastery(data);
+    } catch (err: any) {
+      setStudentMasteryError(err?.message || "Unable to load skill mastery profile for this student.");
+    } finally {
+      setStudentMasteryLoading(false);
+    }
+  };
 
   const showNotification = (msg: string, isError = false) => {
     if (isError) setErrorMsg(msg);
@@ -462,7 +485,7 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
                       <td className="py-3.5 px-4 text-right">
                         <button
                           type="button"
-                          onClick={() => setSelectedStudentReport(rep)}
+                          onClick={() => openStudentTranscript(rep)}
                           className="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded-lg text-xs font-bold cursor-pointer shadow-2xs"
                         >
                           Inspect Transcript
@@ -783,121 +806,347 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
         </div>
       )}
 
-      {/* INSPECT STUDENT REPORT DIALOG */}
+      {/* INSPECT STUDENT REPORT DIALOG — 5-Section Mastery & Transcript Inspection */}
       {selectedStudentReport && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
-          <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 max-w-2xl w-full shadow-2xl space-y-5 max-h-[85dvh] overflow-y-auto overscroll-contain my-auto">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="font-bold text-slate-900 text-lg">Student Academic Transcript</h3>
-                <p className="text-xs text-slate-500">{selectedStudentReport.student.name} ({selectedStudentReport.student.email})</p>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/70 backdrop-blur-xs fade-in overflow-y-auto overscroll-contain">
+          <div className="bg-[#1B1B1B] border border-[#2C2C2C] rounded-2xl p-5 sm:p-7 max-w-4xl w-full shadow-2xl space-y-5 max-h-[88dvh] overflow-y-auto overscroll-contain my-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-[#2C2C2C] pb-3">
+              <div className="min-w-0">
+                <h3 className="font-serif font-semibold text-[#F3EEE6] text-xl truncate">
+                  Student Academic & Mastery Transcript
+                </h3>
+                <p className="text-xs text-[#A8A29E] truncate">
+                  {selectedStudentReport.student.name} ({selectedStudentReport.student.email})
+                </p>
               </div>
               <button 
                 type="button" 
                 onClick={() => setSelectedStudentReport(null)} 
-                className="text-slate-400 hover:text-slate-600 font-bold"
+                className="text-[#A8A29E] hover:text-[#F3EEE6] font-bold p-1.5 rounded-lg hover:bg-[#282828] cursor-pointer shrink-0"
+                aria-label="Close transcript"
               >
                 ✕
               </button>
             </div>
 
-            <div className="grid grid-cols-3 gap-3 p-4 bg-slate-50 rounded-xl border border-slate-200 text-center">
-              <div>
-                <div className="text-xs text-slate-400 font-bold uppercase">Average Score</div>
-                <div className="text-2xl font-extrabold text-slate-900 tabular-nums">{selectedStudentReport.averageScore}%</div>
-              </div>
-              <div>
-                <div className="text-xs text-slate-400 font-bold uppercase">Exams Taken</div>
-                <div className="text-2xl font-extrabold text-slate-900 tabular-nums">{selectedStudentReport.assessmentCount}</div>
-              </div>
-              <div>
-                <div className="text-xs text-slate-400 font-bold uppercase">Weak Topics</div>
-                <div className="text-2xl font-extrabold text-rose-700 tabular-nums">{selectedStudentReport.weakTopicsCount}</div>
-              </div>
+            {/* 5-Section Navigation Bar */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 border-b border-[#262626]">
+              {(
+                [
+                  { id: 'overview', label: '1. Academic Overview' },
+                  { id: 'heatmap', label: '2. Skill Mastery Heat Map' },
+                  { id: 'domains', label: '3. Domain Performance' },
+                  { id: 'badges', label: `4. Achievement Badges${studentMastery ? ` (${studentMastery.earnedBadgesCount})` : ''}` },
+                  { id: 'history', label: '5. Assessment History' },
+                ] as const
+              ).map((sec) => (
+                <button
+                  key={sec.id}
+                  type="button"
+                  onClick={() => setTranscriptSection(sec.id)}
+                  className={`px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    transcriptSection === sec.id
+                      ? 'bg-[#C47C4A]/15 text-[#F3EEE6] border border-[#C47C4A]/50'
+                      : 'text-[#A8A29E] hover:text-[#F3EEE6] border border-transparent hover:bg-[#242424]'
+                  }`}
+                >
+                  {sec.label}
+                </button>
+              ))}
             </div>
 
-            <div className="space-y-3">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Topic Competency Breakdown</h4>
-              {(selectedStudentReport.topicBreakdowns || []).length === 0 ? (
-                <p className="text-xs text-slate-400 italic py-2">No topic competency data recorded yet.</p>
-              ) : (
-                <div className="space-y-2">
-                  {(selectedStudentReport.topicBreakdowns || []).map((t, idx) => (
-                    <div key={idx} className="p-3 bg-white border border-slate-200 rounded-xl flex items-center justify-between text-xs">
-                      <div>
-                        <span className="font-bold text-slate-900">{t.competencyName}</span>
-                        <div className="text-[11px] text-slate-400">{t.domainName}</div>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-bold tabular-nums text-slate-800">{t.score}%</span>
-                        <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                          t.score >= 80 ? "bg-emerald-100 text-emerald-800" : t.score >= 50 ? "bg-blue-100 text-blue-800" : "bg-rose-100 text-rose-800"
-                        }`}>
-                          {t.score >= 80 ? "Proficient" : t.score >= 50 ? "Moderate" : "Needs Focus"}
-                        </span>
-                      </div>
+            {studentMasteryError && (
+              <div className="p-3 bg-[#D96B6B]/12 border border-[#D96B6B]/35 rounded-xl text-xs text-[#D96B6B] flex items-center justify-between gap-3">
+                <span>{studentMasteryError}</span>
+                <button
+                  type="button"
+                  onClick={() => openStudentTranscript(selectedStudentReport)}
+                  className="font-semibold underline cursor-pointer shrink-0"
+                >
+                  Retry
+                </button>
+              </div>
+            )}
+
+            {/* SECTION 1: Academic Overview */}
+            {transcriptSection === 'overview' && (
+              <div className="space-y-5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                  <div className="p-3.5 bg-[#222222] rounded-xl border border-[#2C2C2C]">
+                    <div className="text-[11px] font-mono text-[#A8A29E] uppercase">Average Score</div>
+                    <div className="text-2xl font-bold text-[#F3EEE6] tabular-nums mt-0.5">
+                      {selectedStudentReport.averageScore}%
                     </div>
-                  ))}
+                  </div>
+                  <div className="p-3.5 bg-[#222222] rounded-xl border border-[#2C2C2C]">
+                    <div className="text-[11px] font-mono text-[#A8A29E] uppercase">Overall Mastery</div>
+                    <div className="text-2xl font-bold text-[#6D927A] tabular-nums mt-0.5">
+                      {studentMasteryLoading
+                        ? '...'
+                        : studentMastery && studentMastery.summary.overallMastery !== null
+                        ? `${studentMastery.summary.overallMastery}%`
+                        : '—'}
+                    </div>
+                  </div>
+                  <div className="p-3.5 bg-[#222222] rounded-xl border border-[#2C2C2C]">
+                    <div className="text-[11px] font-mono text-[#A8A29E] uppercase">Exams Taken</div>
+                    <div className="text-2xl font-bold text-[#F3EEE6] tabular-nums mt-0.5">
+                      {selectedStudentReport.assessmentCount}
+                    </div>
+                  </div>
+                  <div className="p-3.5 bg-[#222222] rounded-xl border border-[#2C2C2C]">
+                    <div className="text-[11px] font-mono text-[#A8A29E] uppercase">Badges / Weak</div>
+                    <div className="text-xl font-bold tabular-nums mt-1 flex items-center justify-center gap-2">
+                      <span className="text-[#D7B87B]">
+                        {studentMastery ? studentMastery.earnedBadgesCount : '—'}
+                      </span>
+                      <span className="text-[#57534E]">/</span>
+                      <span className="text-[#D96B6B]">{selectedStudentReport.weakTopicsCount}</span>
+                    </div>
+                  </div>
                 </div>
-              )}
-            </div>
 
-            {(selectedStudentReport.attempts || []).length > 0 && (
-              <div className="space-y-3 pt-2 border-t border-slate-100">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">Assessment Answer Review</h4>
+                {studentMastery && studentMastery.recommendedFocus.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h4 className="text-xs font-mono font-semibold uppercase tracking-wider text-[#D7B87B]">
+                      Priority Instructional Focus
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {studentMastery.recommendedFocus.slice(0, 4).map((f) => (
+                        <div key={f.competencyId} className="p-3 bg-[#222222] border border-[#2C2C2C] rounded-xl text-xs space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-[#F3EEE6] truncate">{f.competencyName}</span>
+                            <span className="font-mono font-bold tabular-nums text-[#D96B6B] shrink-0">
+                              {f.masteryScore === null ? '—' : `${f.masteryScore}%`}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[#A8A29E] leading-relaxed">{f.action}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-3">
-                  {(selectedStudentReport.attempts || []).slice(0, 3).map(({ assessment }, aIdx) => {
-                    const attemptQuestions = assessment.questions || [];
-                    const attemptAnswers = assessment.answers || {};
-                    const correctCount = attemptQuestions.filter(q => isAnswerCorrect(q, attemptAnswers[q.id])).length;
-
-                    return (
-                      <div key={assessment.id || aIdx} className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl space-y-2.5 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-slate-900">{assessment.title}</span>
-                          <span className="font-bold text-slate-700 tabular-nums">
-                            {assessment.score ?? 0}% ({correctCount}/{attemptQuestions.length} correct)
-                          </span>
+                  <h4 className="text-xs font-mono font-semibold uppercase tracking-wider text-[#A8A29E]">
+                    Topic Competency Breakdown
+                  </h4>
+                  {(selectedStudentReport.topicBreakdowns || []).length === 0 ? (
+                    <p className="text-xs text-[#78716C] py-2">No topic competency data recorded yet.</p>
+                  ) : (
+                    <div className="space-y-2">
+                      {(selectedStudentReport.topicBreakdowns || []).map((t, idx) => (
+                        <div key={idx} className="p-3 bg-[#222222] border border-[#2C2C2C] rounded-xl flex items-center justify-between text-xs gap-3">
+                          <div className="min-w-0">
+                            <span className="font-semibold text-[#F3EEE6] block truncate">{t.competencyName}</span>
+                            <div className="text-[11px] text-[#78716C] truncate">{t.domainName}</div>
+                          </div>
+                          <div className="flex items-center gap-3 shrink-0">
+                            <span className="font-mono font-bold tabular-nums text-[#F3EEE6]">{t.score}%</span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                              t.score >= 80
+                                ? "bg-[#6D927A]/20 text-[#6D927A]"
+                                : t.score >= 50
+                                ? "bg-[#D7B87B]/20 text-[#D7B87B]"
+                                : "bg-[#D96B6B]/20 text-[#D96B6B]"
+                            }`}>
+                              {t.score >= 80 ? "Mastered" : t.score >= 50 ? "Developing" : "Needs Support"}
+                            </span>
+                          </div>
                         </div>
-                        <div className="space-y-1.5">
-                          {attemptQuestions.map((q, qIdx) => {
-                            const studentAns = (attemptAnswers[q.id] || "").trim();
-                            const correctAns = resolveCorrectAnswerText(q);
-                            const correct = isAnswerCorrect(q, studentAns);
-                            return (
-                              <div key={q.id || qIdx} className="p-2.5 bg-white border border-slate-200 rounded-lg space-y-1">
-                                <div className="flex items-start justify-between gap-2">
-                                  <span className="font-semibold text-slate-800">Q{qIdx + 1}: {q.questionText}</span>
-                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
-                                    correct ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
-                                  }`}>
-                                    {correct ? "Correct" : "Incorrect"}
-                                  </span>
-                                </div>
-                                <div className="text-[11px] text-slate-600">
-                                  Student answer: <span className="font-medium text-slate-900">{studentAns || "(Not answered)"}</span>
-                                </div>
-                                {!correct && (
-                                  <div className="text-[11px] text-emerald-700 font-medium">
-                                    Correct answer: {correctAns}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
             )}
 
-            <div className="flex justify-end pt-3 border-t border-slate-100">
+            {/* SECTION 2: Skill Mastery Heat Map */}
+            {transcriptSection === 'heatmap' && (
+              studentMasteryLoading ? (
+                <div className="h-52 bg-[#222222] border border-[#2C2C2C] rounded-2xl animate-pulse" />
+              ) : studentMastery ? (
+                <StudentMasteryHeatMap
+                  domains={studentMastery.domains}
+                  summary={studentMastery.summary}
+                  mode="teacher"
+                />
+              ) : (
+                <p className="text-xs text-[#A8A29E] py-4">Skill mastery heat map unavailable.</p>
+              )
+            )}
+
+            {/* SECTION 3: Domain Performance */}
+            {transcriptSection === 'domains' && (
+              studentMasteryLoading ? (
+                <div className="h-44 bg-[#222222] border border-[#2C2C2C] rounded-2xl animate-pulse" />
+              ) : studentMastery && studentMastery.domains.length > 0 ? (
+                <div className="space-y-3.5">
+                  {studentMastery.domains.map((domain) => (
+                    <div key={domain.domainId} className="p-4 bg-[#222222] border border-[#2C2C2C] rounded-xl space-y-2">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold text-[#F3EEE6]">{domain.domainName}</span>
+                        <span className={`font-mono font-bold tabular-nums ${
+                          domain.masteryScore === null
+                            ? 'text-[#A8A29E]'
+                            : domain.masteryScore >= 80
+                            ? 'text-[#6D927A]'
+                            : domain.masteryScore >= 50
+                            ? 'text-[#D7B87B]'
+                            : 'text-[#D96B6B]'
+                        }`}>
+                          {domain.masteryScore === null ? 'Not Assessed' : `${domain.masteryScore}%`}
+                        </span>
+                      </div>
+                      <div className="w-full h-2 bg-[#161616] rounded-full overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{
+                            width: `${domain.masteryScore === null ? 0 : domain.masteryScore}%`,
+                            backgroundColor:
+                              domain.masteryScore === null
+                                ? '#57534E'
+                                : domain.masteryScore >= 80
+                                ? '#6D927A'
+                                : domain.masteryScore >= 50
+                                ? '#D7B87B'
+                                : '#D96B6B',
+                          }}
+                        />
+                      </div>
+                      <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono text-[#A8A29E] tabular-nums">
+                        <span>{domain.masteredCount} mastered</span>
+                        <span>{domain.developingCount} developing</span>
+                        <span>{domain.needsSupportCount} needs support</span>
+                        <span>{domain.notAssessedCount} unassessed</span>
+                        <span>{domain.coveragePercentage}% coverage</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-[#A8A29E] py-4">No domain performance data available yet.</p>
+              )
+            )}
+
+            {/* SECTION 4: Achievement Badges (with award evidence) */}
+            {transcriptSection === 'badges' && (
+              studentMasteryLoading ? (
+                <div className="h-52 bg-[#222222] border border-[#2C2C2C] rounded-2xl animate-pulse" />
+              ) : studentMastery ? (
+                <BadgeCollection
+                  badges={studentMastery.badges}
+                  compact
+                  emptyMessage="This student has not earned any achievement badges yet."
+                />
+              ) : (
+                <p className="text-xs text-[#A8A29E] py-4">Achievement badge data unavailable.</p>
+              )
+            )}
+
+            {/* SECTION 5: Assessment History & Existing Answer Review Transcript */}
+            {transcriptSection === 'history' && (
+              <div className="space-y-5">
+                {studentMastery && studentMastery.assessmentHistory.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h4 className="text-xs font-mono font-semibold uppercase tracking-wider text-[#A8A29E]">
+                      Completed Assessment Timeline
+                    </h4>
+                    <div className="overflow-x-auto border border-[#2C2C2C] rounded-xl">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-[#222222] text-[#78716C] font-mono uppercase tracking-wider">
+                          <tr>
+                            <th className="py-2 px-3">Assessment</th>
+                            <th className="py-2 px-3">Domain</th>
+                            <th className="py-2 px-3">Correct</th>
+                            <th className="py-2 px-3">Score</th>
+                            <th className="py-2 px-3 text-right">Date</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[#262626]">
+                          {[...studentMastery.assessmentHistory].reverse().map((item) => (
+                            <tr key={item.resultId}>
+                              <td className="py-2.5 px-3 font-medium text-[#F3EEE6]">{item.title}</td>
+                              <td className="py-2.5 px-3 text-[#A8A29E]">{item.domainName}</td>
+                              <td className="py-2.5 px-3 font-mono tabular-nums text-[#A8A29E]">
+                                {item.correctCount}/{item.totalQuestions}
+                              </td>
+                              <td className="py-2.5 px-3 font-mono font-bold tabular-nums text-[#F3EEE6]">
+                                {item.overallScore}%
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono text-[#78716C] whitespace-nowrap">
+                                {new Date(item.completedAt).toLocaleDateString()}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {(selectedStudentReport.attempts || []).length === 0 ? (
+                  <p className="text-xs text-[#78716C] py-2">No graded assessment attempts recorded yet.</p>
+                ) : (
+                  <div className="space-y-3">
+                    <h4 className="text-xs font-mono font-semibold uppercase tracking-wider text-[#A8A29E]">
+                      Assessment Answer Review
+                    </h4>
+                    <div className="space-y-3">
+                      {(selectedStudentReport.attempts || []).slice(0, 3).map(({ assessment }, aIdx) => {
+                        const attemptQuestions = assessment.questions || [];
+                        const attemptAnswers = assessment.answers || {};
+                        const correctCount = attemptQuestions.filter(q => isAnswerCorrect(q, attemptAnswers[q.id])).length;
+
+                        return (
+                          <div key={assessment.id || aIdx} className="p-3.5 bg-[#222222] border border-[#2C2C2C] rounded-xl space-y-2.5 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-[#F3EEE6]">{assessment.title}</span>
+                              <span className="font-mono font-bold text-[#D6D0C7] tabular-nums shrink-0">
+                                {assessment.score ?? 0}% ({correctCount}/{attemptQuestions.length} correct)
+                              </span>
+                            </div>
+                            <div className="space-y-1.5">
+                              {attemptQuestions.map((q, qIdx) => {
+                                const studentAns = (attemptAnswers[q.id] || "").trim();
+                                const correctAns = resolveCorrectAnswerText(q);
+                                const correct = isAnswerCorrect(q, studentAns);
+                                return (
+                                  <div key={q.id || qIdx} className="p-2.5 bg-[#1B1B1B] border border-[#2C2C2C] rounded-lg space-y-1">
+                                    <div className="flex items-start justify-between gap-2">
+                                      <span className="font-semibold text-[#F3EEE6]">Q{qIdx + 1}: {q.questionText}</span>
+                                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold shrink-0 ${
+                                        correct ? "bg-[#6D927A]/20 text-[#6D927A]" : "bg-[#D96B6B]/20 text-[#D96B6B]"
+                                      }`}>
+                                        {correct ? "Correct" : "Incorrect"}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-[#A8A29E]">
+                                      Student answer: <span className="font-medium text-[#F3EEE6]">{studentAns || "(Not answered)"}</span>
+                                    </div>
+                                    {!correct && (
+                                      <div className="text-[11px] text-[#6D927A] font-medium">
+                                        Correct answer: {correctAns}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex justify-end pt-3 border-t border-[#2C2C2C]">
               <button
                 type="button"
                 onClick={() => setSelectedStudentReport(null)}
-                className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold cursor-pointer"
+                className="btn-charcoal-secondary text-xs"
               >
                 Close Transcript
               </button>
