@@ -17,12 +17,13 @@ import { StudentCourses } from "./components/StudentCourses";
 import { StudentMasteryProfile } from "./components/StudentMasteryProfile";
 import { ProfileDirectory } from "./components/ProfileDirectory";
 import { ProfilePage } from "./components/ProfilePage";
+import { StudyPlanner } from "./components/planner/StudyPlanner";
 import { BadgeStatusItem } from "./types";
 import { MasteryBadge } from "./components/MasteryBadge";
 import { 
   LayoutDashboard, BookMarked, TrendingUp, Award, Settings, Loader2, MessageSquare, 
   Activity, LogOut, Briefcase, BookOpen, Sparkles, ChevronRight, Sun, Moon, Globe, UserCog, AlertCircle, ShieldAlert,
-  Menu, X, Grid3X3, Users, UserCircle2
+  Menu, X, Grid3X3, Users, UserCircle2, CalendarDays
 } from "lucide-react";
 import { AuthPage } from "./components/AuthPage";
 import { authClient, useAuthSession } from "./lib/auth-client";
@@ -583,6 +584,17 @@ export default function App() {
 
         <button
           type="button"
+          onClick={() => handleTabClick("planner")}
+          className={`w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2.5 cursor-pointer min-h-[44px] ${
+            activeTab === "planner" ? activeClass : inactiveClass
+          }`}
+        >
+          <CalendarDays size={16} className={activeTab === "planner" ? "text-[#C47C4A]" : "text-stone-400 dark:text-[#78716C]"} />
+          <span>Study Planner</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => handleTabClick("skill-gaps")}
           className={`w-full text-left px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2.5 cursor-pointer min-h-[44px] ${
             activeTab === "skill-gaps" ? activeClass : inactiveClass
@@ -1123,6 +1135,13 @@ export default function App() {
               )
             )}
 
+            {activeTab === "planner" && (
+              <StudyPlanner
+                currentUser={currentUser}
+                domains={domains}
+              />
+            )}
+
             {activeTab === "assessment" && (
               !isEnrolledInAny && isStudent ? (
                 renderLockedUnenrolledView("Diagnostic Assessment Centre", "Adaptive diagnostic exams and formal syllabus evaluations are custom-tailored to specific learning paths. Enroll in a course now to launch assessments.")
@@ -1270,7 +1289,7 @@ export default function App() {
             type="button"
             onClick={() => setIsMobileMenuOpen(true)}
             className={`flex flex-col items-center justify-center h-full min-h-[44px] cursor-pointer transition-colors ${
-              ["mastery", "profiles", "profile", "recommendations", "practice-sources", "quiz", "ai-tutor", "ai-telemetry", "admin", "teacher"].includes(activeTab)
+              ["mastery", "planner", "profiles", "profile", "recommendations", "practice-sources", "quiz", "ai-tutor", "ai-telemetry", "admin", "teacher"].includes(activeTab)
                 ? "text-[#C47C4A] font-semibold" 
                 : "text-stone-600 dark:text-[#A8A29E] hover:text-stone-900 dark:hover:text-[#F3EEE6]"
             }`}

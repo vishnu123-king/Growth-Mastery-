@@ -40,6 +40,11 @@ import {
   ProfileValidationError,
   sanitizeProfileUpdate,
 } from "./profiles/profile.service";
+import { plannerService } from "./planner/planner.service";
+import {
+  PlannerAccessError,
+  PlannerValidationError,
+} from "./planner/planner.types";
 
 // Security helper: strip answer keys and explanations from active assessments
 function toStudentSafeAssessment(assessment: any) {
@@ -1275,6 +1280,314 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     });
     return res.json(profile);
   });
+
+  // ==================== SMART STUDY PLANNER ====================
+
+  const handlePlannerError = (res: express.Response, err: any, fallback: string) => {
+    if (err instanceof PlannerValidationError || err instanceof PlannerAccessError) {
+      return res.status(err.statusCode).json({ error: err.message });
+    }
+    console.error("[Planner API]", err?.message || err);
+    return res.status(500).json({ error: fallback });
+  };
+
+  app.get("/api/v1/planner/dashboard", (req: AuthenticatedRequest, res) => {
+    try {
+      return res.json(plannerService.getDashboardSummary(req.appUserId!));
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to load study planner dashboard.");
+    }
+  });
+
+  app.get("/api/v1/planner/daily", (req: AuthenticatedRequest, res) => {
+    try {
+      const date = typeof req.query.date === "string" ? req.query.date : undefined;
+      return res.json(plannerService.getDailyPlanner(req.appUserId!, date));
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to load daily planner.");
+    }
+  });
+
+  app.get("/api/v1/planner/calendar", (req: AuthenticatedRequest, res) => {
+    try {
+      const view = req.query.view === "week" ? "week" : "month";
+      const date = typeof req.query.date === "string" ? req.query.date : undefined;
+      return res.json(plannerService.getCalendarView(req.appUserId!, view, date));
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to load calendar view.");
+    }
+  });
+
+  app.get("/api/v1/planner/tasks", (req: AuthenticatedRequest, res) => {
+    try {
+      const tasks = plannerService.listTasks(req.appUserId!, {
+        date: typeof req.query.date === "string" ? req.query.date : undefined,
+        from: typeof req.query.from === "string" ? req.query.from : undefined,
+        to: typeof req.query.to === "string" ? req.query.to : undefined,
+        status: typeof req.query.status === "string" ? req.query.status : undefined,
+      });
+      return res.json({ tasks });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to list study tasks.");
+    }
+  });
+
+  app.post("/api/v1/planner/tasks", (req: AuthenticatedRequest, res) => {
+    try {
+      const result = plannerService.createTask(req.appUserId!, req.body || {});
+      return res.status(201).json(result);
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to create study task.");
+    }
+  });
+
+  app.patch("/api/v1/planner/tasks/:id", (req: AuthenticatedRequest, res) => {
+    try {
+      const result = plannerService.updateTask(req.appUserId!, String(req.params.id), req.body || {});
+      return res.json(result);
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to update study task.");
+    }
+  });
+
+  app.post("/api/v1/planner/tasks/:id/complete", (req: AuthenticatedRequest, res) => {
+    try {
+      const completed =
+        req.body && typeof req.body.completed === "boolean" ? req.body.completed : undefined;
+      const task = plannerService.toggleTaskComplete(req.appUserId!, String(req.params.id), completed);
+      return res.json({ task });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to update task completion.");
+    }
+  });
+
+  app.delete("/api/v1/planner/tasks/:id", (req: AuthenticatedRequest, res) => {
+    try {
+      plannerService.deleteTask(req.appUserId!, String(req.params.id));
+      return res.json({ ok: true });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to delete study task.");
+    }
+  });
+
+  app.delete("/api/v1/planner/tasks", (req: AuthenticatedRequest, res) => {
+    try {
+      const date = typeof req.query.date === "string" ? req.query.date : "";
+      const includeTeacher = req.query.includeTeacher === "true";
+      const removedCount = plannerService.clearTasksForDate(req.appUserId!, date, includeTeacher);
+      return res.json({ removedCount });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to clear tasks for date.");
+    }
+  });
+
+  app.get("/api/v1/planner/goals", (req: AuthenticatedRequest, res) => {
+    try {
+      return res.json({ goals: plannerService.listGoals(req.appUserId!) });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to load study goals.");
+    }
+  });
+
+  app.post("/api/v1/planner/goals", (req: AuthenticatedRequest, res) => {
+    try {
+      const goal = plannerService.createGoal(req.appUserId!, req.body || {});
+      return res.status(201).json({ goal });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to create study goal.");
+    }
+  });
+
+  app.patch("/api/v1/planner/goals/:id", (req: AuthenticatedRequest, res) => {
+    try {
+      const goal = plannerService.updateGoal(req.appUserId!, String(req.params.id), req.body || {});
+      return res.json({ goal });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to update study goal.");
+    }
+  });
+
+  app.delete("/api/v1/planner/goals/:id", (req: AuthenticatedRequest, res) => {
+    try {
+      plannerService.deleteGoal(req.appUserId!, String(req.params.id));
+      return res.json({ ok: true });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to delete study goal.");
+    }
+  });
+
+  app.get("/api/v1/planner/sessions", (req: AuthenticatedRequest, res) => {
+    try {
+      const limit = Number(req.query.limit || 50);
+      return res.json({ sessions: plannerService.listSessions(req.appUserId!, limit) });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to list study sessions.");
+    }
+  });
+
+  app.post("/api/v1/planner/sessions", (req: AuthenticatedRequest, res) => {
+    try {
+      const result = plannerService.logSession(req.appUserId!, req.body || {});
+      return res.status(201).json(result);
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to record study session.");
+    }
+  });
+
+  app.get("/api/v1/planner/deadlines", (req: AuthenticatedRequest, res) => {
+    try {
+      return res.json({ deadlines: plannerService.getUpcomingDeadlines(req.appUserId!) });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to load deadlines.");
+    }
+  });
+
+  app.get("/api/v1/planner/analytics", (req: AuthenticatedRequest, res) => {
+    try {
+      const rangeDays = Number(req.query.rangeDays || 365);
+      return res.json(plannerService.getAnalytics(req.appUserId!, Number.isFinite(rangeDays) ? rangeDays : 365));
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to load study analytics.");
+    }
+  });
+
+  app.get("/api/v1/planner/recommendations", (req: AuthenticatedRequest, res) => {
+    try {
+      const dashboard = plannerService.getDashboardSummary(req.appUserId!);
+      return res.json({ recommendations: dashboard.recommendations, method: "rule_based" });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to compute study recommendations.");
+    }
+  });
+
+  app.post("/api/v1/planner/generate-plan", (req: AuthenticatedRequest, res) => {
+    try {
+      const body = req.body || {};
+      const result = plannerService.generatePlan(req.appUserId!, {
+        startDate: typeof body.startDate === "string" ? body.startDate : undefined,
+        days: Number(body.days || 5),
+        minutesPerDay: Number(body.minutesPerDay || 90),
+        apply: Boolean(body.apply),
+      });
+      return res.json(result);
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to generate study plan.");
+    }
+  });
+
+  app.get("/api/v1/planner/reminders", (req: AuthenticatedRequest, res) => {
+    try {
+      const reminders = plannerService.syncAndListReminders(req.appUserId!);
+      return res.json({
+        reminders,
+        unreadCount: reminders.filter((r) => !r.read).length,
+      });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to load reminders.");
+    }
+  });
+
+  app.post("/api/v1/planner/reminders/:id/dismiss", (req: AuthenticatedRequest, res) => {
+    try {
+      const reminder = plannerService.dismissReminder(req.appUserId!, String(req.params.id));
+      return res.json({ reminder });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to dismiss reminder.");
+    }
+  });
+
+  app.post("/api/v1/planner/reminders/read-all", (req: AuthenticatedRequest, res) => {
+    try {
+      const markedCount = plannerService.markAllRemindersRead(req.appUserId!);
+      return res.json({ markedCount });
+    } catch (err) {
+      return handlePlannerError(res, err, "Failed to mark reminders as read.");
+    }
+  });
+
+  // Teacher Smart Study Planner oversight (private notes strictly omitted)
+  app.get(
+    "/api/v1/teacher/planner/overview",
+    requireRole("teacher", "admin"),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        return res.json(plannerService.getClassStudyOverview(req.appUserId!, req.userAccess!.role));
+      } catch (err) {
+        return handlePlannerError(res, err, "Failed to load class study overview.");
+      }
+    }
+  );
+
+  app.get(
+    "/api/v1/teacher/planner/students/:studentId",
+    requireRole("teacher", "admin"),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const result = plannerService.getStudentStudySummaryForTeacher(
+          req.appUserId!,
+          req.userAccess!.role,
+          String(req.params.studentId)
+        );
+        return res.json(result);
+      } catch (err) {
+        return handlePlannerError(res, err, "Failed to load student study summary.");
+      }
+    }
+  );
+
+  app.post(
+    "/api/v1/teacher/planner/recommend-task",
+    requireRole("teacher", "admin"),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const teacher = db.getUserById(req.appUserId!);
+        const body = req.body || {};
+        const result = plannerService.recommendTask(
+          req.appUserId!,
+          req.userAccess!.role,
+          teacher?.name || "Instructor",
+          {
+            studentIds: Array.isArray(body.studentIds) ? body.studentIds : undefined,
+            assignToAll: Boolean(body.assignToAll),
+            task: body.task || {},
+          }
+        );
+        return res.status(201).json(result);
+      } catch (err) {
+        return handlePlannerError(res, err, "Failed to assign recommended study task.");
+      }
+    }
+  );
+
+  app.post(
+    "/api/v1/teacher/planner/suggest-schedule",
+    requireRole("teacher", "admin"),
+    (req: AuthenticatedRequest, res) => {
+      try {
+        const teacher = db.getUserById(req.appUserId!);
+        const body = req.body || {};
+        const targetStudentId = String(body.studentId || "").trim();
+        if (!targetStudentId) {
+          return res.status(400).json({ error: "studentId is required." });
+        }
+        const result = plannerService.suggestScheduleForStudent(
+          req.appUserId!,
+          req.userAccess!.role,
+          teacher?.name || "Instructor",
+          targetStudentId,
+          {
+            startDate: typeof body.startDate === "string" ? body.startDate : undefined,
+            days: Number(body.days || 5),
+            minutesPerDay: Number(body.minutesPerDay || 90),
+            apply: Boolean(body.apply),
+          }
+        );
+        return res.json(result);
+      } catch (err) {
+        return handlePlannerError(res, err, "Failed to generate suggested schedule.");
+      }
+    }
+  );
 
   // ==================== SKILL GAPS, RECOMMENDATIONS & PROGRESS ====================
 

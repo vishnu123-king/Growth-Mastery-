@@ -685,4 +685,245 @@ export interface ProfileDirectoryEntry {
   secondaryMetricValue: string;
 }
 
+// ==================== SMART STUDY PLANNER ====================
 
+export type StudyTaskPriority = "Low" | "Medium" | "High";
+export type StudyTaskStatus = "Not Started" | "In Progress" | "Completed";
+export type StudyTaskSource = "personal" | "teacher_recommended";
+export type StudyGoalStatus = "active" | "completed" | "overdue";
+export type StudySessionStatus = "completed" | "partial" | "stopped";
+export type StudyReminderType =
+  | "upcoming_task"
+  | "overdue_task"
+  | "goal_deadline"
+  | "course_deadline"
+  | "assessment_deadline";
+
+export interface StudyTask {
+  id: string;
+  studentId: string;
+  title: string;
+  description: string;
+  courseId?: string;
+  courseName?: string;
+  competencyId?: string;
+  competencyName?: string;
+  scheduledDate: string; // YYYY-MM-DD
+  startTime?: string; // HH:MM (24h)
+  endTime?: string; // HH:MM (24h)
+  estimatedDuration: number; // minutes > 0
+  priority: StudyTaskPriority;
+  status: StudyTaskStatus;
+  notes?: string; // Private to student — stripped from teacher views
+  sourceType: StudyTaskSource;
+  assignedById?: string;
+  assignedByName?: string;
+  completedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type TeacherSafeStudyTask = Omit<StudyTask, "notes">;
+
+export interface StudyGoal {
+  id: string;
+  studentId: string;
+  title: string;
+  description: string;
+  targetValue: number;
+  currentValue: number;
+  unit: string;
+  startDate: string; // YYYY-MM-DD
+  targetDate: string; // YYYY-MM-DD
+  status: StudyGoalStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudySession {
+  id: string;
+  studentId: string;
+  taskId?: string;
+  taskTitle?: string;
+  courseId?: string;
+  competencyId?: string;
+  startedAt: string; // ISO
+  endedAt: string; // ISO
+  sessionDate: string; // YYYY-MM-DD
+  actualDuration: number; // minutes > 0
+  completionStatus: StudySessionStatus;
+  createdAt: string;
+}
+
+export interface StudyReminder {
+  id: string;
+  studentId: string;
+  reminderKey: string; // Deterministic dedupe key
+  type: StudyReminderType;
+  title: string;
+  message: string;
+  dueDate: string; // YYYY-MM-DD
+  severity: "info" | "warning" | "urgent";
+  referenceId?: string;
+  read: boolean;
+  dismissed: boolean;
+  createdAt: string;
+}
+
+export interface StudyDeadlineItem {
+  id: string;
+  source: "course" | "assessment_template" | "active_assessment" | "study_task" | "study_goal";
+  title: string;
+  subtitle?: string;
+  dueDate: string; // YYYY-MM-DD
+  daysRemaining: number;
+  overdue: boolean;
+  priority: StudyTaskPriority;
+  courseId?: string;
+  completed?: boolean;
+}
+
+export interface StudyConflictWarning {
+  type: "time_overlap" | "daily_overload" | "large_task";
+  message: string;
+  conflictingTaskIds?: string[];
+  suggestedMinutesPerSession?: number;
+}
+
+export interface StudyRecommendation {
+  id: string;
+  category:
+    | "next_task"
+    | "approaching_deadline"
+    | "overdue_task"
+    | "open_slot"
+    | "split_task"
+    | "weekly_progress"
+    | "streak"
+    | "goal_reminder"
+    | "overload_warning"
+    | "prioritize_deadline";
+  title: string;
+  description: string;
+  severity: "info" | "warning" | "success";
+  actionLabel?: string;
+  targetDate?: string;
+  taskId?: string;
+  goalId?: string;
+  suggestedSlot?: { date: string; startTime: string; endTime: string };
+}
+
+export interface StudyDaySummary {
+  date: string; // YYYY-MM-DD
+  totalTasks: number;
+  completedTasks: number;
+  pendingTasks: number;
+  overdueTasks: number;
+  plannedMinutes: number;
+  actualMinutes: number;
+  completionRate: number; // 0-100
+  sessionsCount: number;
+  hasDeadline: boolean;
+  overloadWarning: boolean;
+}
+
+export interface LearningHeatmapDay {
+  date: string; // YYYY-MM-DD
+  sessionsCount: number;
+  completedTasksCount: number;
+  assessmentsCount: number;
+  studyMinutes: number;
+  totalActivity: number;
+  intensity: 0 | 1 | 2 | 3 | 4;
+}
+
+export interface StudyAnalyticsDailyPoint {
+  date: string;
+  label: string;
+  plannedMinutes: number;
+  actualMinutes: number;
+  completedTasks: number;
+  totalTasks: number;
+}
+
+export interface StudyAnalyticsSummary {
+  rangeDays: number;
+  totalSessionsLastYear: number;
+  totalStudyMinutesLast30Days: number;
+  totalStudyMinutesThisWeek: number;
+  tasksCompletedThisWeek: number;
+  tasksMissedCount: number;
+  overallCompletionRate: number;
+  consistencyRate: number; // % of last 30 days with activity
+  currentStreakDays: number;
+  longestStreakDays: number;
+  dailySeries: StudyAnalyticsDailyPoint[];
+  heatmap: LearningHeatmapDay[];
+}
+
+export interface StudyDashboardSummary {
+  today: string;
+  todayTotalTasks: number;
+  todayCompletedTasks: number;
+  todayPendingTasks: number;
+  todayPlannedMinutes: number;
+  todayActualMinutes: number;
+  todayCompletionRate: number;
+  totalTasks: number;
+  completedTasks: number;
+  pendingTasks: number;
+  overdueTasks: number;
+  weeklyCompletionRate: number;
+  weeklyPlannedMinutes: number;
+  weeklyActualMinutes: number;
+  currentStreakDays: number;
+  longestStreakDays: number;
+  activeGoalsCount: number;
+  completedGoalsCount: number;
+  upcomingDeadlinesCount: number;
+  unreadRemindersCount: number;
+  recommendations: StudyRecommendation[];
+  upcomingDeadlines: StudyDeadlineItem[];
+}
+
+export interface SuggestedPlanTask {
+  title: string;
+  description: string;
+  courseId?: string;
+  courseName?: string;
+  competencyId?: string;
+  competencyName?: string;
+  scheduledDate: string;
+  startTime: string;
+  endTime: string;
+  estimatedDuration: number;
+  priority: StudyTaskPriority;
+  reason: string;
+}
+
+export interface TeacherStudentStudySummary {
+  studentId: string;
+  studentName: string;
+  studentEmail?: string;
+  totalTasks: number;
+  completedTasks: number;
+  pendingTasks: number;
+  overdueTasks: number;
+  completionRate: number;
+  weeklyStudyMinutes: number;
+  currentStreakDays: number;
+  lastActiveDate: string | null;
+  activeGoalsCount: number;
+  missedActivityFlag: boolean;
+  teacherRecommendedCount: number;
+}
+
+export interface TeacherClassStudyOverview {
+  totalStudents: number;
+  activeStudentsThisWeek: number;
+  averageCompletionRate: number;
+  totalWeeklyStudyMinutes: number;
+  studentsNeedingAttentionCount: number;
+  students: TeacherStudentStudySummary[];
+  upcomingDeadlines: StudyDeadlineItem[];
+}

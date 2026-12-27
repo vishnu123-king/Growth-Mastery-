@@ -6,6 +6,7 @@ import { isAnswerCorrect, resolveCorrectAnswerText } from "../lib/grading";
 import { CourseCreatorModal } from "./CourseCreatorModal";
 import { StudentMasteryHeatMap } from "./StudentMasteryHeatMap";
 import { BadgeCollection } from "./BadgeCollection";
+import { TeacherStudyMonitor } from "./planner/TeacherStudyMonitor";
 import { 
   BookOpen, 
   FileCheck, 
@@ -33,7 +34,7 @@ interface TeacherPortalProps {
 }
 
 export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRefreshData, onViewProfile }) => {
-  const [activeTab, setActiveTab] = useState<'assessments' | 'courses' | 'gradebook' | 'submissions' | 'analysis'>('assessments');
+  const [activeTab, setActiveTab] = useState<'assessments' | 'courses' | 'gradebook' | 'submissions' | 'analysis' | 'planner'>('assessments');
   const [courses, setCourses] = useState<LearningDomain[]>([]);
   const [templates, setTemplates] = useState<AssessmentTemplate[]>([]);
   const [reports, setReports] = useState<StudentAssessmentReport[]>([]);
@@ -308,7 +309,8 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
           { id: 'courses', label: `Course Syllabi (${courses.length})`, icon: BookOpen },
           { id: 'gradebook', label: `Gradebook (${reports.length})`, icon: Award },
           { id: 'submissions', label: `Submissions Audit (${submissions.length})`, icon: Activity },
-          { id: 'analysis', label: `Student Remediation (${studentAnalysis.length})`, icon: Users }
+          { id: 'analysis', label: `Student Remediation (${studentAnalysis.length})`, icon: Users },
+          { id: 'planner', label: 'Study Monitoring', icon: Calendar }
         ].map(tab => {
           const Icon = tab.icon;
           const isActive = activeTab === tab.id;
@@ -645,6 +647,11 @@ export const TeacherPortal: React.FC<TeacherPortalProps> = ({ currentUser, onRef
             </table>
           </div>
         </div>
+      )}
+
+      {/* TAB 6: Study Planner Monitoring */}
+      {activeTab === 'planner' && (
+        <TeacherStudyMonitor courses={courses} />
       )}
 
       {/* SCHEDULE EXAM MODAL */}

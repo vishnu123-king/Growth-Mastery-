@@ -8013,6 +8013,16 @@
       "latencyMs": 3988,
       "id": "log-ejdo2vl75",
       "createdAt": "2026-12-23T17:32:06.734Z"
+    },
+    {
+      "studentId": "mtest-student-a",
+      "operation": "SKILL_GAP_ANALYSIS",
+      "provider": "gemini",
+      "model": "gemini-3.8-flash",
+      "status": "success",
+      "latencyMs": 4583,
+      "id": "log-gl6n170li",
+      "createdAt": "2026-12-27T03:03:02.490Z"
     }
   ],
   "aiTutorConversations": [
@@ -8093,5 +8103,9 @@
     "enablePeerDiscussions": true
   },
   "earnedBadges": [],
-  "masterySnapshots": []
+  "masterySnapshots": [],
+  "studyTasks": [],
+  "studyGoals": [],
+  "studySessions": [],
+  "studyReminders": []
 }

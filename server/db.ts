@@ -29,6 +29,12 @@ import {
 } from "../src/types";
 import { isAnswerCorrect, resolveCorrectAnswerText } from "../src/lib/grading";
 import type { EarnedBadgeRecord, StudentMasterySnapshot } from "./mastery/mastery.types";
+import type {
+  StudyTask,
+  StudyGoal,
+  StudySession,
+  StudyReminder
+} from "../src/types";
 
 const DB_PATH = path.join(process.cwd(), "db.json");
 
@@ -51,6 +57,10 @@ export interface DatabaseSchema {
   featureFlags: FeatureFlags;
   earnedBadges?: EarnedBadgeRecord[];
   masterySnapshots?: StudentMasterySnapshot[];
+  studyTasks?: StudyTask[];
+  studyGoals?: StudyGoal[];
+  studySessions?: StudySession[];
+  studyReminders?: StudyReminder[];
 }
 
 const hashPassword = (pwd: string) => crypto.createHash("sha256").update(pwd).digest("hex");
@@ -560,7 +570,11 @@ class Database {
     aiTutorConversations: [],
     featureFlags: DEFAULT_FEATURE_FLAGS,
     earnedBadges: [],
-    masterySnapshots: []
+    masterySnapshots: [],
+    studyTasks: [],
+    studyGoals: [],
+    studySessions: [],
+    studyReminders: []
   };
 
   constructor() {
@@ -678,6 +692,10 @@ class Database {
     if (!this.data.quizAttempts) this.data.quizAttempts = [];
     if (!this.data.aiGenerationLogs) this.data.aiGenerationLogs = [];
     if (!this.data.aiTutorConversations) this.data.aiTutorConversations = [];
+    if (!this.data.studyTasks) this.data.studyTasks = [];
+    if (!this.data.studyGoals) this.data.studyGoals = [];
+    if (!this.data.studySessions) this.data.studySessions = [];
+    if (!this.data.studyReminders) this.data.studyReminders = [];
   }
 
   // ==================== AUTH & USER MANAGEMENT ====================

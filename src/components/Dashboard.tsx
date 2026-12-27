@@ -3,7 +3,7 @@ import { ProgressSummary, Recommendation, StudentMasteryProfile } from "../types
 import { fetchMyMastery } from "../lib/MasteryBadgeService";
 import { MasteryBadge } from "./MasteryBadge";
 import { 
-  ArrowRight, CheckCircle2, Calendar, ArrowUpRight, 
+  ArrowRight, CheckCircle2, Calendar, CalendarDays, ArrowUpRight, 
   Sparkles, Globe, Target, Award, Grid3X3
 } from "lucide-react";
 
@@ -92,6 +92,15 @@ export const Dashboard: React.FC<DashboardProps> = ({
             >
               <Grid3X3 size={14} />
               <span>View Mastery Heat Map</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate("planner")}
+              className="btn-charcoal-secondary text-xs"
+            >
+              <CalendarDays size={14} />
+              <span>Study Planner</span>
             </button>
           </div>
         </div>
