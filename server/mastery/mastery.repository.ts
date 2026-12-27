@@ -1,4 +1,5 @@
 import type { Assessment, AssessmentResult, Competency, LearningDomain, User } from "../../src/types";
+import { canAccessStudent } from "../auth/policies";
 import { db } from "../db";
 import type { EarnedBadgeRecord, StudentMasterySnapshot } from "./mastery.types";
 
@@ -102,32 +103,8 @@ export class AppDatabaseMasteryRepository implements MasteryRepository {
 
   canTeacherAccessStudent(teacherUserId: string, targetStudentId: string): boolean {
     const target = this.getStudentById(targetStudentId);
-    if (!target) return false;
-    // Teachers can only inspect student accounts (never admins or peer teachers via this route)
-    if (target.role !== "student") return false;
-
-    const allDomains = db.getDomains();
-    const sharedDomains = allDomains.filter((d) => !d.studentId);
-
-    // If any shared domain has an explicit instructorId restricting it to a specific teacher,
-    // verify the teacher either instructs that course, teaches any active shared course, or
-    // shares enrollment/assignment with the student. Default Growth-Mastery cohort domains
-    // without explicit instructorId remain accessible to faculty (matching existing gradebook).
-    const studentDomains = sharedDomains.filter(
-      (d) =>
-        (target.enrolledCourseIds || []).includes(d.id) ||
-        (d.assignedStudentIds || []).includes(target.id)
-    );
-
-    if (studentDomains.length === 0) {
-      // Unenrolled student in the institution cohort
-      return true;
-    }
-
-    const hasAccessibleDomain = studentDomains.some(
-      (d) => !d.instructorId || d.instructorId === teacherUserId
-    );
-    return hasAccessibleDomain;
+    if (!target || target.role !== "student") return false;
+    return canAccessStudent({ userId: teacherUserId, role: "teacher" }, targetStudentId);
   }
 }
 

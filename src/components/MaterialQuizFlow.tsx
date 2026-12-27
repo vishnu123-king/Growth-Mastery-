@@ -102,6 +102,9 @@ export const MaterialQuizFlow: React.FC<MaterialQuizFlowProps> = ({
     setLoading(true);
     try {
       const finalAttempt = await onSubmitQuiz(quiz.id, quizAnswers);
+      if (finalAttempt.quiz) {
+        setQuiz(finalAttempt.quiz);
+      }
       setAttempt(finalAttempt);
       setActiveStep('result');
     } catch (e) {

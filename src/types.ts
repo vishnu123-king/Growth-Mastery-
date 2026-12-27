@@ -239,6 +239,7 @@ export interface QuizAttempt {
   answers: Record<string, string>;
   startedAt: string;
   completedAt: string;
+  quiz?: Quiz;
 }
 
 export interface ProgressSummary {

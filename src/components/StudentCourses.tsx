@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { LearningDomain, AssessmentTemplate, User, Competency, LearningResource } from "../types";
 import { Calendar, Clock, Plus, Loader2, ArrowRight, BookOpen, CheckCircle2, Sparkles, AlertCircle, Globe, ExternalLink, RefreshCw } from "lucide-react";
 import { apiFetch } from "../lib/api";
+import { toSafeExternalUrl } from "../lib/safeUrl";
 
 interface StudentCoursesProps {
   courses: LearningDomain[];
@@ -376,10 +377,12 @@ export const StudentCourses: React.FC<StudentCoursesProps> = ({
                         </div>
                       ) : (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          {courseResources.map((resItem) => (
+                          {courseResources.map((resItem) => {
+                            const safeHref = toSafeExternalUrl(resItem.url);
+                            return safeHref ? (
                             <a
                               key={resItem.id}
-                              href={resItem.url}
+                              href={safeHref}
                               target="_blank"
                               rel="noopener noreferrer"
                               className="p-3 rounded-lg bg-[#222222] border border-[#2C2C2C] hover:border-[#C47C4A]/60 transition-colors space-y-1.5 text-xs group block"
@@ -401,7 +404,8 @@ export const StudentCourses: React.FC<StudentCoursesProps> = ({
                                 </p>
                               )}
                             </a>
-                          ))}
+                            ) : null;
+                          })}
                         </div>
                       )}
                     </div>

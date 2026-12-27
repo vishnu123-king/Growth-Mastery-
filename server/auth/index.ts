@@ -1,4 +1,5 @@
 import "dotenv/config";
+import crypto from "node:crypto";
 import { betterAuth, type BetterAuthOptions } from "better-auth";
 import { PostgresDialect, type Dialect } from "kysely";
 import {
@@ -9,6 +10,19 @@ import {
   type UserAccessStore,
 } from "../db/pool";
 import { getAuthBaseUrl, getTrustedOrigins } from "../config/env";
+
+let cachedDevAuthSecret: string | null = null;
+function getEphemeralDevAuthSecret(): string {
+  if (!cachedDevAuthSecret) {
+    cachedDevAuthSecret = crypto.randomBytes(32).toString("hex");
+    if (process.env.NODE_ENV !== "test") {
+      console.warn(
+        "[AUTH CONFIG] BETTER_AUTH_SECRET is not set; using an ephemeral random secret for this dev process. Set BETTER_AUTH_SECRET in .env to persist sessions across restarts."
+      );
+    }
+  }
+  return cachedDevAuthSecret;
+}
 
 export interface CreateAuthParams {
   dialect?: Dialect;
@@ -31,10 +45,10 @@ export function buildBetterAuthOptions(params: CreateAuthParams = {}): BetterAut
   const secret =
     params.secret ||
     process.env.BETTER_AUTH_SECRET?.trim() ||
-    // Development-only ephemeral fallback; production startup validates >=32-char BETTER_AUTH_SECRET
+    // Development-only ephemeral secret; production startup validates >=32-char BETTER_AUTH_SECRET
     (process.env.NODE_ENV === "production"
       ? ""
-      : "dev-only-better-auth-secret-change-in-production-32chars");
+      : getEphemeralDevAuthSecret());
 
   const googleClientId =
     params.googleClientId || process.env.GOOGLE_CLIENT_ID?.trim() || "";

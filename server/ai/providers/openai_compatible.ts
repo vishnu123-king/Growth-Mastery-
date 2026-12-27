@@ -1,4 +1,5 @@
 import { LLMProvider, GenerateOptions } from "../base";
+import { assertSafeOutboundAiUrl } from "../../security/url";
 import { MockProvider } from "./mock";
 
 export class OpenAICompatibleProvider implements LLMProvider {
@@ -53,11 +54,14 @@ export class OpenAICompatibleProvider implements LLMProvider {
     }
 
     try {
-      const endpoint = `${this.baseUrl}/chat/completions`;
+      const safeBaseUrl = await assertSafeOutboundAiUrl(this.baseUrl);
+      const endpoint = `${safeBaseUrl}/chat/completions`;
       const res = await fetch(endpoint, {
         method: "POST",
         headers,
-        body: JSON.stringify(body)
+        body: JSON.stringify(body),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!res.ok) {

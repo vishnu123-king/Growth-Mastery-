@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { CourseSyllabusModule, LearningDomain } from "../types";
 import { apiFetch } from "../lib/api";
+import { toSafeExternalUrl } from "../lib/safeUrl";
 import {
   Sparkles,
   Loader2,
@@ -589,15 +590,19 @@ export const CourseCreatorModal: React.FC<CourseCreatorModalProps> = ({
                     >
                       <div className="space-y-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
-                          <a
-                            href={resItem.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="font-semibold text-[#C47C4A] hover:underline inline-flex items-center gap-1 break-words"
-                          >
-                            <span>{resItem.title}</span>
-                            <ExternalLink size={11} className="shrink-0" />
-                          </a>
+                          {toSafeExternalUrl(resItem.url) ? (
+                            <a
+                              href={toSafeExternalUrl(resItem.url)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="font-semibold text-[#C47C4A] hover:underline inline-flex items-center gap-1 break-words"
+                            >
+                              <span>{resItem.title}</span>
+                              <ExternalLink size={11} className="shrink-0" />
+                            </a>
+                          ) : (
+                            <span className="font-semibold text-[#C47C4A] break-words">{resItem.title}</span>
+                          )}
                           <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-stone-200/70 dark:bg-[#2C2C2C] text-stone-700 dark:text-[#D6D0C7]">
                             {resItem.source}
                           </span>

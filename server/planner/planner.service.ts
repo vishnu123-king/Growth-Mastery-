@@ -1,3 +1,4 @@
+import { canManageAssessment, canManageCourse } from "../auth/policies";
 import { db } from "../db";
 import { masteryService } from "../mastery/mastery.service";
 import { defaultPlannerRepository, type PlannerRepository } from "./planner.repository";
@@ -209,8 +210,12 @@ export class PlannerService {
     const status: StudyTaskStatus =
       input.status && VALID_STATUSES.has(input.status) ? input.status : "Not Started";
 
-    const courseId = cleanText(input.courseId, 100) || undefined;
-    const competencyId = cleanText(input.competencyId, 100) || undefined;
+    const rawCourseId = cleanText(input.courseId, 100) || undefined;
+    const rawCompetencyId = cleanText(input.competencyId, 100) || undefined;
+    const visibleDomainIds = new Set(this.getDomainsVisibleToStudent(studentId).map((d) => d.id));
+    const courseId =
+      rawCourseId && visibleDomainIds.has(rawCourseId) ? rawCourseId : undefined;
+    const competencyId = rawCompetencyId;
     const existingTasks = this.repository.listTasksForStudent(studentId);
 
     const warnings = detectTaskWarnings({
@@ -299,7 +304,17 @@ export class PlannerService {
             })()
         : existing.status;
 
-    const courseId = input.courseId === null ? undefined : input.courseId !== undefined ? cleanText(input.courseId, 100) || undefined : existing.courseId;
+    const rawCourseId =
+      input.courseId === null
+        ? undefined
+        : input.courseId !== undefined
+        ? cleanText(input.courseId, 100) || undefined
+        : existing.courseId;
+    const visibleDomainIds = new Set(this.getDomainsVisibleToStudent(studentId).map((d) => d.id));
+    const courseId =
+      rawCourseId && (rawCourseId === existing.courseId || visibleDomainIds.has(rawCourseId))
+        ? rawCourseId
+        : undefined;
     const competencyId =
       input.competencyId === null
         ? undefined
@@ -1288,11 +1303,12 @@ export class PlannerService {
         : 0;
     const studentsNeedingAttentionCount = summaries.filter((s) => s.missedActivityFlag).length;
 
-    // Collect course & exam deadlines for this teacher
+    // Collect course & exam deadlines authorized for this teacher
+    const actor = { userId: teacherUserId, role: (role === "admin" ? "admin" : "teacher") as "admin" | "teacher" };
     const teacherDeadlines: StudyDeadlineItem[] = [];
     for (const d of db.data.domains || []) {
       if (!d.deadline || !isValidIsoDate(d.deadline.slice(0, 10))) continue;
-      if (role !== "admin" && d.instructorId && d.instructorId !== teacherUserId) continue;
+      if (!canManageCourse(actor, d)) continue;
       const dueDate = d.deadline.slice(0, 10);
       const daysRemaining = diffDaysIso(todayIso, dueDate);
       teacherDeadlines.push({
@@ -1309,6 +1325,7 @@ export class PlannerService {
     }
     for (const tmpl of db.data.assessmentTemplates || []) {
       if (!tmpl.isPublished || !tmpl.deadline || !isValidIsoDate(tmpl.deadline.slice(0, 10))) continue;
+      if (!canManageAssessment(actor, tmpl)) continue;
       const dueDate = tmpl.deadline.slice(0, 10);
       const daysRemaining = diffDaysIso(todayIso, dueDate);
       teacherDeadlines.push({

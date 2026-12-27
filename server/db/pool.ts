@@ -280,11 +280,33 @@ export interface UserAccessStore {
   approvePendingClaim(authUserId: string): Promise<GmUserAccessRecord>;
   rejectPendingClaim(authUserId: string): Promise<GmUserAccessRecord>;
   bootstrapAdmin(authUserId: string): Promise<GmUserAccessRecord>;
+  revokeUserSessions?(authUserId: string): Promise<number>;
+  deleteAccessRecord?(authUserId: string): Promise<boolean>;
+}
+
+function resolveDbSslCa(): string | undefined {
+  const raw = process.env.DB_SSL_CA?.trim();
+  if (!raw) return undefined;
+  if (raw.includes("BEGIN CERTIFICATE")) {
+    return raw.replace(/\\n/g, "\n");
+  }
+  try {
+    const decoded = Buffer.from(raw, "base64").toString("utf8");
+    if (decoded.includes("BEGIN CERTIFICATE")) return decoded;
+  } catch {
+    // Fall through to raw string
+  }
+  return raw;
 }
 
 export function buildPoolConfig(connectionString: string): PoolConfig {
+  const isProd = process.env.NODE_ENV === "production";
   let useSsl = false;
-  let strictSsl = process.env.DB_SSL_STRICT === "true";
+  // Verify TLS certificates by default in production; allow explicit DB_SSL_STRICT="false" opt-out only.
+  // Outside production, preserve backward-compatible non-strict default unless DB_SSL_STRICT="true".
+  let strictSsl = isProd
+    ? process.env.DB_SSL_STRICT !== "false"
+    : process.env.DB_SSL_STRICT === "true";
   let effectiveConnectionString = connectionString.trim();
 
   try {
@@ -299,13 +321,13 @@ export function buildPoolConfig(connectionString: string): PoolConfig {
       useSsl = true;
     }
 
-    if (sslMode === "verify-full") {
+    if (sslMode === "verify-full" || sslMode === "verify-ca") {
       strictSsl = true;
     }
 
     // In pg v8.x, leaving sslmode=require in the URL triggers pg-connection-string's
     // verify-full override and ignores rejectUnauthorized: false. Strip sslmode only when
-    // strict verification is not requested so Supabase Session Pooler works reliably.
+    // strict verification is explicitly not requested.
     if (useSsl && !strictSsl && parsed.searchParams.has("sslmode")) {
       parsed.searchParams.delete("sslmode");
       effectiveConnectionString = parsed.toString();
@@ -314,17 +336,21 @@ export function buildPoolConfig(connectionString: string): PoolConfig {
     useSsl = effectiveConnectionString.includes("supabase");
   }
 
+  const ca = resolveDbSslCa();
+  const sslConfig = useSsl
+    ? {
+        rejectUnauthorized: strictSsl,
+        ...(ca ? { ca } : {}),
+      }
+    : undefined;
+
   return {
     connectionString: effectiveConnectionString,
     max: Number(process.env.PG_POOL_MAX || 10),
     min: 0,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 10_000,
-    ssl: useSsl
-      ? {
-          rejectUnauthorized: strictSsl,
-        }
-      : undefined,
+    ssl: sslConfig,
   };
 }
 
@@ -606,6 +632,19 @@ export class PostgresUserAccessStore implements UserAccessStore {
       );
     }
 
+    // Prevent concurrent pending privileged claims on the same legacy account
+    const pendingConflict = await pool.query(
+      `SELECT auth_user_id FROM public.gm_user_access
+       WHERE pending_claim_legacy_id = $1 AND auth_user_id <> $2
+       LIMIT 1`,
+      [legacyUserId, authUserId]
+    );
+    if (pendingConflict.rows.length > 0) {
+      throw new LegacyAccountConflictError(
+        "A pending ownership claim already exists for this legacy account."
+      );
+    }
+
     // Link student learning data safely ONLY if administrator review approves, or store pending claim
     // while keeping role at least-privilege ('student') until admin approval.
     const { rows } = await pool.query(
@@ -671,6 +710,26 @@ export class PostgresUserAccessStore implements UserAccessStore {
   async bootstrapAdmin(authUserId: string): Promise<GmUserAccessRecord> {
     await this.ensureUserAccess(authUserId);
     return this.updateRoleAndStatus(authUserId, { role: "admin", disabled: false });
+  }
+
+  async revokeUserSessions(authUserId: string): Promise<number> {
+    const pool = this.getPoolFn();
+    const res = await pool.query(
+      `DELETE FROM better_auth."session" WHERE "userId" = $1`,
+      [authUserId]
+    );
+    return res.rowCount || 0;
+  }
+
+  async deleteAccessRecord(authUserId: string): Promise<boolean> {
+    await this.ensureAccessSchema();
+    const pool = this.getPoolFn();
+    await this.revokeUserSessions(authUserId).catch(() => 0);
+    const res = await pool.query(
+      `DELETE FROM public.gm_user_access WHERE auth_user_id = $1`,
+      [authUserId]
+    );
+    return (res.rowCount || 0) > 0;
   }
 }
 

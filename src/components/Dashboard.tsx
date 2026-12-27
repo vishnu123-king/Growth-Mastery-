@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { ProgressSummary, Recommendation, StudentMasteryProfile } from "../types";
 import { fetchMyMastery } from "../lib/MasteryBadgeService";
 import { MasteryBadge } from "./MasteryBadge";
+import { toSafeExternalUrl } from "../lib/safeUrl";
 import { 
   ArrowRight, CheckCircle2, Calendar, CalendarDays, ArrowUpRight, 
   Sparkles, Globe, Target, Award, Grid3X3
@@ -384,11 +385,11 @@ export const Dashboard: React.FC<DashboardProps> = ({
                     </div>
 
                     <div className="flex items-center gap-3 shrink-0 self-start sm:self-auto">
-                      {rec.customUrl && (
+                      {toSafeExternalUrl(rec.customUrl) && (
                         <a
-                          href={rec.customUrl}
+                          href={toSafeExternalUrl(rec.customUrl)}
                           target="_blank"
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="btn-charcoal-secondary text-xs"
                         >
                           <span>Review</span>

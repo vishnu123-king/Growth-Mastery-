@@ -1,3 +1,5 @@
+import { validateAiBaseUrlSync } from "../security/url";
+
 export interface AIProviderConfig {
   provider: 'openai' | 'anthropic' | 'groq' | 'deepseek' | 'openrouter' | 'gemini' | 'custom' | 'mock';
   model: string;
@@ -169,8 +171,8 @@ class AIConfigManager {
   public getPublicConfig() {
     const config = this.currentConfig;
     const hasKey = Boolean(config.apiKey && config.apiKey.length > 5);
-    const maskedKey = hasKey 
-      ? `${config.apiKey.substring(0, 4)}••••••••${config.apiKey.substring(config.apiKey.length - 4)}` 
+    const maskedKey = hasKey
+      ? `••••••••${config.apiKey.substring(config.apiKey.length - 4)}`
       : "";
 
     return {
@@ -184,13 +186,39 @@ class AIConfigManager {
   }
 
   public updateConfig(newConfig: Partial<AIProviderConfig>): AIProviderConfig {
-    const preset = PROVIDER_PRESETS[newConfig.provider || this.currentConfig.provider] || PROVIDER_PRESETS.mock;
+    const allowedProviders = Object.keys(PROVIDER_PRESETS) as Array<AIProviderConfig["provider"]>;
+    const nextProvider = newConfig.provider
+      ? String(newConfig.provider).toLowerCase().trim() as AIProviderConfig["provider"]
+      : this.currentConfig.provider;
+
+    if (!allowedProviders.includes(nextProvider)) {
+      throw new Error(`Unsupported AI provider "${String(newConfig.provider)}".`);
+    }
+
+    const preset = PROVIDER_PRESETS[nextProvider] || PROVIDER_PRESETS.mock;
+    const candidateBaseUrl =
+      newConfig.baseUrl !== undefined && String(newConfig.baseUrl).trim() !== ""
+        ? String(newConfig.baseUrl).trim()
+        : preset.defaultBaseUrl;
+
+    const validatedBaseUrl =
+      nextProvider === "mock" || candidateBaseUrl === "local"
+        ? candidateBaseUrl
+        : validateAiBaseUrlSync(candidateBaseUrl);
+
+    const nextApiKey =
+      newConfig.apiKey !== undefined ? String(newConfig.apiKey).trim() : this.currentConfig.apiKey;
+    const nextModel =
+      newConfig.model !== undefined && String(newConfig.model).trim()
+        ? String(newConfig.model).trim().slice(0, 120)
+        : preset.defaultModel;
 
     this.currentConfig = {
       ...this.currentConfig,
-      ...newConfig,
-      baseUrl: newConfig.baseUrl || preset.defaultBaseUrl,
-      model: newConfig.model || preset.defaultModel
+      provider: nextProvider,
+      apiKey: nextApiKey,
+      baseUrl: validatedBaseUrl,
+      model: nextModel
     };
 
     return this.getConfig();

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { Recommendation } from "../types";
+import { toSafeExternalUrl } from "../lib/safeUrl";
 import { 
   Inbox, 
   ArrowUpRight, 
@@ -188,11 +189,11 @@ export const RecommendationsList: React.FC<RecommendationsListProps> = ({
                     </div>
 
                     <div className="flex items-center justify-between pt-3 border-t border-[#262626] text-xs">
-                      {rec.customUrl ? (
+                      {toSafeExternalUrl(rec.customUrl) ? (
                         <a 
-                          href={rec.customUrl} 
+                          href={toSafeExternalUrl(rec.customUrl)} 
                           target="_blank" 
-                          rel="noreferrer"
+                          rel="noopener noreferrer"
                           className="text-[#C47C4A] hover:text-[#D18958] font-semibold inline-flex items-center gap-1 group"
                         >
                           <span>Open Material</span>

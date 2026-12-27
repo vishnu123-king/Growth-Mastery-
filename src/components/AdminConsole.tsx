@@ -1385,10 +1385,11 @@ export const AdminConsole: React.FC<AdminConsoleProps> = ({ currentUser, onRefre
               </p>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">New Password</label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">New Password (min 8 characters)</label>
                 <input
                   type="password"
                   required
+                  minLength={8}
                   placeholder="••••••••"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}

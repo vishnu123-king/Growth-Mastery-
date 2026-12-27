@@ -1,4 +1,5 @@
 import express from "express";
+import crypto from "node:crypto";
 import path from "node:path";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
@@ -10,6 +11,16 @@ import {
 } from "./auth/middleware";
 import { normalizeRole, sanitizeUserForClient } from "./auth/permissions";
 import {
+  canAccessStudent,
+  canAccessSubmission,
+  canManageAssessment,
+  canManageCourse,
+  canStudentAccessTemplate,
+  canViewCourse,
+  getAccessibleStudentIdSet,
+  type PolicyActor,
+} from "./auth/policies";
+import {
   checkDatabaseConnectivity,
   describeDatabaseError,
   getPgPool,
@@ -19,7 +30,12 @@ import {
   type DatabaseHealthCheckResult,
   type UserAccessStore,
 } from "./db/pool";
-import { isDatabaseConfigured } from "./config/env";
+import {
+  getAllowedCorsOrigins,
+  getFrameAncestors,
+  isDatabaseConfigured,
+} from "./config/env";
+import { UnsafeUrlError, validateExternalHttpUrl } from "./security/url";
 import { db } from "./db";
 import { Question, QuizQuestion } from "../src/types";
 
@@ -46,6 +62,22 @@ import {
   PlannerValidationError,
 } from "./planner/planner.types";
 
+function getActor(req: AuthenticatedRequest): PolicyActor {
+  return {
+    userId: req.appUserId!,
+    role: req.userAccess!.role,
+    name: req.currentUser?.name,
+  };
+}
+
+function isPlainObject(value: unknown): value is Record<string, any> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function makeShortId(prefix: string): string {
+  return `${prefix}-${crypto.randomBytes(6).toString("hex")}`;
+}
+
 // Security helper: strip answer keys and explanations from active assessments
 function toStudentSafeAssessment(assessment: any) {
   if (assessment.status === "completed") {
@@ -60,6 +92,86 @@ function toStudentSafeAssessment(assessment: any) {
       explanation: "",
     })),
   };
+}
+
+// Security helper: strip answer keys and explanations from assessment templates sent to students
+function toStudentSafeTemplate(template: any) {
+  return {
+    ...template,
+    questions: (template.questions || []).map((q: any) => ({
+      ...q,
+      correctAnswer: "",
+      acceptedAnswers: [],
+      explanation: "",
+    })),
+  };
+}
+
+// Security helper: strip answer keys and explanations from unattempted quizzes
+function toStudentSafeQuiz(quiz: any) {
+  if (quiz.status === "completed") {
+    return quiz;
+  }
+  return {
+    ...quiz,
+    questions: (quiz.questions || []).map((q: any) => ({
+      ...q,
+      correctAnswer: "",
+      explanation: "",
+    })),
+  };
+}
+
+function sanitizeInternalError(err: any, fallback: string): string {
+  if (err instanceof UnsafeUrlError) return err.message;
+  if (err && typeof err.statusCode === "number" && err.statusCode < 500 && err.message) {
+    return String(err.message);
+  }
+  return fallback;
+}
+
+const ALLOWED_MATERIAL_EXTENSIONS = new Set([".txt", ".md", ".json", ".pdf", ".csv", ".log"]);
+const ALLOWED_MATERIAL_MIMES = new Set([
+  "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/json",
+  "application/pdf",
+  "application/octet-stream",
+]);
+const MAX_MATERIAL_CONTENT_LENGTH = 500_000;
+const MAX_TUTOR_MESSAGE_LENGTH = 4_000;
+
+function validateMaterialUpload(
+  fileName: unknown,
+  fileType: unknown,
+  content: unknown
+): { ok: true; fileName: string; fileType: string; content: string } | { ok: false; error: string } {
+  if (typeof fileName !== "string" || !fileName.trim()) {
+    return { ok: false, error: "fileName and content are required" };
+  }
+  if (typeof content !== "string" || !content.trim()) {
+    return { ok: false, error: "fileName and content are required" };
+  }
+  const cleanName = path.basename(fileName.trim()).slice(0, 180);
+  const ext = path.extname(cleanName).toLowerCase();
+  if (ext && !ALLOWED_MATERIAL_EXTENSIONS.has(ext)) {
+    return {
+      ok: false,
+      error: "Unsupported file type. Allowed extensions: .txt, .md, .json, .pdf, .csv, .log.",
+    };
+  }
+  const cleanType = typeof fileType === "string" && fileType.trim() ? fileType.trim().toLowerCase() : "text/plain";
+  if (!ALLOWED_MATERIAL_MIMES.has(cleanType) && !cleanType.startsWith("text/")) {
+    return { ok: false, error: "Unsupported material MIME type." };
+  }
+  if (content.length > MAX_MATERIAL_CONTENT_LENGTH) {
+    return {
+      ok: false,
+      error: `Material content exceeds maximum allowed length (${MAX_MATERIAL_CONTENT_LENGTH.toLocaleString()} characters).`,
+    };
+  }
+  return { ok: true, fileName: cleanName, fileType: cleanType, content };
 }
 
 export interface CreateServerAppOptions {
@@ -78,17 +190,70 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   // Render reverse proxy support (X-Forwarded-For, X-Forwarded-Proto)
   app.set("trust proxy", 1);
 
-  // Security headers via Helmet (iframe-safe for AI Studio preview, strict HSTS/noSniff/referrer)
+  // Security headers via Helmet (CSP + HSTS/noSniff/referrer; framing restricted by FRAME_ANCESTORS)
+  const frameAncestors = getFrameAncestors();
   app.use(
     helmet({
-      contentSecurityPolicy: false,
+      contentSecurityPolicy: {
+        directives: {
+          defaultSrc: ["'self'"],
+          scriptSrc: ["'self'", "'unsafe-inline'"],
+          styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+          fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
+          imgSrc: ["'self'", "data:", "https:", "blob:"],
+          connectSrc: ["'self'"],
+          objectSrc: ["'none'"],
+          baseUri: ["'self'"],
+          formAction: ["'self'"],
+          frameAncestors,
+          upgradeInsecureRequests: process.env.NODE_ENV === "production" ? [] : null,
+        },
+      },
       frameguard: false,
       crossOriginEmbedderPolicy: false,
       referrerPolicy: { policy: "strict-origin-when-cross-origin" },
     })
   );
 
-  // Health probe for Render & uptime monitoring (before auth & heavy middleware)
+  // Strict Origin/CORS allowlist guard (never uses wildcard on authenticated APIs)
+  const allowedCorsOrigins = new Set(getAllowedCorsOrigins());
+  const isOriginAllowed = (origin: string, req: express.Request): boolean => {
+    try {
+      const parsed = new URL(origin);
+      if (allowedCorsOrigins.has(parsed.origin)) return true;
+      const host = (req.get("x-forwarded-host") || req.get("host") || "").split(",")[0].trim();
+      const proto = (req.get("x-forwarded-proto") || req.protocol || "http").split(",")[0].trim();
+      if (host && parsed.origin === `${proto}://${host}`) return true;
+    } catch {
+      return false;
+    }
+    return false;
+  };
+
+  app.use("/api/v1", (req, res, next) => {
+    const origin = req.get("origin");
+    if (!origin) return next();
+
+    if (!isOriginAllowed(origin, req)) {
+      const method = req.method.toUpperCase();
+      if (method === "OPTIONS" || method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
+        return res.status(403).json({ error: "Cross-origin request blocked." });
+      }
+      return next();
+    }
+
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Vary", "Origin");
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, PUT, DELETE, OPTIONS");
+    if (req.method.toUpperCase() === "OPTIONS") {
+      return res.status(204).end();
+    }
+    return next();
+  });
+
+  // Minimal public health probe for Render & uptime monitoring (no internal host/port/error disclosure)
   const checkDb = options.checkDbFn || checkDatabaseConnectivity;
   app.get("/healthz", async (_req, res) => {
     const dbState = await checkDb();
@@ -105,17 +270,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       database: dbStatus,
       checks: {
         app: { status: "ok" },
-        database: {
-          status: dbStatus,
-          configured: dbState.configured,
-          host: dbState.host,
-          port: dbState.port,
-          poolerType: dbState.poolerType,
-          isDirectSupabaseHost: dbState.isDirectSupabaseHost,
-          latencyMs: dbState.latencyMs,
-          errorCode: dbState.errorCode,
-          hint: dbState.hint,
-        },
+        database: { status: dbStatus },
       },
       timestamp: new Date().toISOString(),
     };
@@ -126,8 +281,36 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     return res.status(200).json(payload);
   });
 
-  // Rate limiting on auth and sensitive mutation routes
+  // Rate limiting on auth, claim, AI, material upload, and API routes
   const useRateLimit = options.enableRateLimit ?? process.env.NODE_ENV !== "test";
+  const claimLimiter = useRateLimit
+    ? rateLimit({
+        windowMs: 15 * 60 * 1000,
+        max: 10,
+        standardHeaders: "draft-8",
+        legacyHeaders: false,
+        message: { error: "Too many account claim attempts. Please try again later." },
+      })
+    : undefined;
+  const aiLimiter = useRateLimit
+    ? rateLimit({
+        windowMs: 60 * 1000,
+        max: 30,
+        standardHeaders: "draft-8",
+        legacyHeaders: false,
+        message: { error: "AI request limit reached. Please wait a moment and try again." },
+      })
+    : undefined;
+  const materialLimiter = useRateLimit
+    ? rateLimit({
+        windowMs: 15 * 60 * 1000,
+        max: 20,
+        standardHeaders: "draft-8",
+        legacyHeaders: false,
+        message: { error: "Too many material uploads. Please wait and try again." },
+      })
+    : undefined;
+
   if (useRateLimit) {
     const authLimiter = rateLimit({
       windowMs: 15 * 60 * 1000,
@@ -218,8 +401,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
   });
 
-  // JSON body parser mounted strictly AFTER Better Auth route handler
-  app.use(express.json({ limit: "15mb" }));
+  // JSON body parsers mounted strictly AFTER Better Auth route handler
+  const defaultJsonParser = express.json({ limit: "1mb" });
+  const materialJsonParser = express.json({ limit: "10mb" });
+  app.use((req, res, next) => {
+    if (req.method === "POST" && req.path === "/api/v1/materials") {
+      return materialJsonParser(req, res, next);
+    }
+    return defaultJsonParser(req, res, next);
+  });
 
   const accessStore = options.accessStore || getUserAccessStore();
   const middlewares =
@@ -244,6 +434,41 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
   // Enforce authenticated, non-disabled session across all /api/v1 routes
   app.use("/api/v1", requireAuth(), requireActiveAccount());
+
+  // Apply targeted rate limiters for sensitive / expensive endpoints
+  if (claimLimiter) {
+    app.use("/api/v1/auth/claim-legacy-account", claimLimiter);
+  }
+  if (aiLimiter) {
+    app.use(
+      [
+        "/api/v1/ai-tutor/chat",
+        "/api/v1/quizzes/generate",
+        "/api/v1/ai",
+        "/api/v1/courses/generate-ai",
+        "/api/v1/courses/:id/discover-resources",
+        "/api/v1/domains/:id/discover-resources",
+        "/api/v1/practice/weak-areas/generate",
+      ],
+      aiLimiter
+    );
+  }
+  if (materialLimiter) {
+    app.post("/api/v1/materials", materialLimiter);
+  }
+
+  // Detailed database diagnostics reserved strictly for authenticated admins
+  app.get("/api/v1/admin/health/details", requireRole("admin"), async (_req, res) => {
+    const dbState = await checkDb();
+    res.json({
+      status: dbState.connected ? "ok" : "degraded",
+      checks: {
+        app: { status: "ok" },
+        database: dbState,
+      },
+      timestamp: new Date().toISOString(),
+    });
+  });
 
   // ==================== AUTHENTICATED SESSION & LEGACY ACCOUNT CLAIM ====================
 
@@ -376,7 +601,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
       res.json(dbUsers);
     } catch (err: any) {
-      res.status(500).json({ error: err?.message || "Failed to list users" });
+      console.error("[Admin API] Failed to list users:", err?.message || err);
+      res.status(500).json({ error: "Failed to list users" });
     }
   });
 
@@ -384,6 +610,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     const { name, email, password, role, learningPreferences } = req.body || {};
     if (!name || !email) {
       return res.status(400).json({ error: "Name and email are required." });
+    }
+    if (typeof password !== "string" || password.length < 8) {
+      return res.status(400).json({ error: "A password of at least 8 characters is required." });
     }
     const targetRole = normalizeRole(role);
 
@@ -396,7 +625,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             body: {
               email: String(email).trim(),
               name: String(name).trim(),
-              password: String(password || "Welcome123!"),
+              password,
             },
           });
           authUserId = (signUpResult as any)?.user?.id;
@@ -495,11 +724,43 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       "/api/v1/admin/users/:id/reset-password",
     ],
     requireRole("admin"),
-    (req, res) => {
+    async (req, res) => {
       const { newPassword } = req.body || {};
+      if (typeof newPassword !== "string" || newPassword.length < 8) {
+        return res.status(400).json({ error: "Password must be at least 8 characters long." });
+      }
+      const targetId = req.params.id;
       try {
-        db.adminResetPassword(req.params.id, newPassword);
-        res.json({ success: true, message: "Password updated successfully" });
+        const accessByAuth = await accessStore.getByAuthUserId(targetId).catch(() => null);
+        const accessByLegacy = accessByAuth ? null : await accessStore.getByLegacyUserId(targetId).catch(() => null);
+        const targetAccess = accessByAuth || accessByLegacy;
+
+        let updatedLegacy = false;
+        const legacyId = db.getUserById(targetId)
+          ? targetId
+          : targetAccess?.legacyUserId && db.getUserById(targetAccess.legacyUserId)
+          ? targetAccess.legacyUserId
+          : undefined;
+
+        if (legacyId) {
+          db.adminResetPassword(legacyId, newPassword);
+          updatedLegacy = true;
+        }
+
+        if (targetAccess) {
+          await accessStore.revokeUserSessions?.(targetAccess.authUserId).catch(() => 0);
+        }
+
+        if (!updatedLegacy && !targetAccess) {
+          return res.status(404).json({ error: "User not found" });
+        }
+
+        res.json({
+          success: true,
+          message: targetAccess
+            ? "Password updated and active sessions revoked."
+            : "Password updated successfully",
+        });
       } catch (err: any) {
         res.status(400).json({ error: err.message });
       }
@@ -526,8 +787,13 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         const targetAccess = accessByAuth || accessByLegacy;
         if (targetAccess) {
           await accessStore.updateRoleAndStatus(targetAccess.authUserId, { disabled: isDisable });
+          if (isDisable) {
+            await accessStore.revokeUserSessions?.(targetAccess.authUserId).catch(() => 0);
+          }
         }
-        const existingDbUser = db.getUserById(targetId);
+        const existingDbUser =
+          db.getUserById(targetId) ||
+          (targetAccess?.legacyUserId ? db.getUserById(targetAccess.legacyUserId) : undefined);
         const updated = existingDbUser
           ? db.adminUpdateUser(existingDbUser.id, { disabled: isDisable })
           : null;
@@ -538,19 +804,37 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
   );
 
-  app.delete(["/api/v1/users/:id", "/api/v1/admin/users/:id"], requireRole("admin"), (req: AuthenticatedRequest, res) => {
-    if (req.params.id === req.appUserId || req.params.id === req.userAccess?.authUserId) {
+  app.delete(["/api/v1/users/:id", "/api/v1/admin/users/:id"], requireRole("admin"), async (req: AuthenticatedRequest, res) => {
+    const targetId = req.params.id;
+    if (targetId === req.appUserId || targetId === req.userAccess?.authUserId) {
       return res.status(400).json({ error: "Cannot delete your own active administrator session." });
     }
     try {
-      const success = db.adminDeleteUser(req.params.id);
-      if (success) {
-        res.json({ success: true });
-      } else {
-        res.status(404).json({ error: "User not found" });
+      const accessByAuth = await accessStore.getByAuthUserId(targetId).catch(() => null);
+      const accessByLegacy = accessByAuth ? null : await accessStore.getByLegacyUserId(targetId).catch(() => null);
+      const targetAccess = accessByAuth || accessByLegacy;
+
+      let deletedAccess = false;
+      if (targetAccess) {
+        await accessStore.revokeUserSessions?.(targetAccess.authUserId).catch(() => 0);
+        if (accessStore.deleteAccessRecord) {
+          deletedAccess = await accessStore.deleteAccessRecord(targetAccess.authUserId).catch(() => false);
+        }
       }
+
+      const legacyId = db.getUserById(targetId)
+        ? targetId
+        : targetAccess?.legacyUserId && db.getUserById(targetAccess.legacyUserId)
+        ? targetAccess.legacyUserId
+        : undefined;
+      const deletedDb = legacyId ? db.adminDeleteUser(legacyId) : false;
+
+      if (deletedDb || deletedAccess) {
+        return res.json({ success: true });
+      }
+      return res.status(404).json({ error: "User not found" });
     } catch (err: any) {
-      res.status(400).json({ error: err.message });
+      return res.status(400).json({ error: err.message });
     }
   });
 
@@ -560,7 +844,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       const all = await accessStore.listAll();
       res.json(all.filter((r) => Boolean(r.pendingClaimLegacyId)));
     } catch (err: any) {
-      res.status(500).json({ error: err?.message || "Failed to load pending claims" });
+      console.error("[Admin API] Failed to load pending claims:", err?.message || err);
+      res.status(500).json({ error: "Failed to load pending claims" });
     }
   });
 
@@ -598,13 +883,21 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     res.json(domains.map((d) => ({ ...d, resources: db.getResourcesByDomain(d.id) })));
   });
 
-  app.get("/api/v1/domains/:id/competencies", (req, res) => {
+  app.get("/api/v1/domains/:id/competencies", (req: AuthenticatedRequest, res) => {
+    const domain = db.getDomainById(req.params.id);
+    if (!domain) return res.status(404).json({ error: "Course not found" });
+    if (!canViewCourse(getActor(req), domain)) {
+      return res.status(403).json({ error: "You are not authorized to access this course." });
+    }
     res.json(db.getCompetenciesByDomain(req.params.id));
   });
 
-  app.get(["/api/v1/domains/:id/resources", "/api/v1/courses/:id/resources"], (req, res) => {
+  app.get(["/api/v1/domains/:id/resources", "/api/v1/courses/:id/resources"], (req: AuthenticatedRequest, res) => {
     const domain = db.getDomainById(req.params.id);
     if (!domain) return res.status(404).json({ error: "Course not found" });
+    if (!canViewCourse(getActor(req), domain)) {
+      return res.status(403).json({ error: "You are not authorized to access this course." });
+    }
     res.json(db.getResourcesByDomain(req.params.id));
   });
 
@@ -633,7 +926,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     } catch (err: any) {
       console.error("Web resource search failed:", err);
       res.status(500).json({
-        error: err?.message || "Failed to search the internet for free learning resources.",
+        error: "Failed to search the internet for free learning resources.",
       });
     }
   });
@@ -644,6 +937,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     async (req: AuthenticatedRequest, res) => {
       const domain = db.getDomainById(req.params.id);
       if (!domain) return res.status(404).json({ error: "Course not found" });
+      if (!canManageCourse(getActor(req), domain)) {
+        return res.status(403).json({ error: "You are not authorized to modify this course." });
+      }
 
       const comps = db.getCompetenciesByDomain(domain.id);
       const topics =
@@ -668,7 +964,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       } catch (err: any) {
         console.error("Discover course resources failed:", err);
         res.status(500).json({
-          error: err?.message || "Failed to search web learning resources for this course.",
+          error: "Failed to search web learning resources for this course.",
         });
       }
     }
@@ -722,7 +1018,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       } catch (err: any) {
         console.error("AI Course Generation failed:", err);
         res.status(500).json({
-          error: err?.message || "Failed to generate course curriculum with AI.",
+          error: "Failed to generate course curriculum with AI.",
         });
       }
     }
@@ -738,14 +1034,37 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       const role = req.userAccess!.role;
       const isStudent = role === "student";
       const isTeacher = role === "teacher";
-      const parsedTopics = parseTopicsInput(req.body.topics);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const courseName = typeof body.name === "string" ? body.name.trim() : "";
+      if (!courseName) {
+        return res.status(400).json({ error: "Course name is required." });
+      }
+      const parsedTopics = parseTopicsInput(body.topics);
 
-      let learningResources = Array.isArray(req.body.learningResources) ? req.body.learningResources : [];
+      let learningResources: any[] = [];
+      if (Array.isArray(body.learningResources)) {
+        for (const item of body.learningResources.slice(0, 40)) {
+          if (!isPlainObject(item) || !item.url || !item.title) continue;
+          try {
+            const safeUrl = validateExternalHttpUrl(item.url, false);
+            learningResources.push({
+              title: String(item.title).trim().slice(0, 200),
+              url: safeUrl,
+              description: typeof item.description === "string" ? item.description.trim().slice(0, 600) : "",
+              source: typeof item.source === "string" ? item.source.trim().slice(0, 120) : undefined,
+              resourceType: item.resourceType,
+              topicName: typeof item.topicName === "string" ? item.topicName.trim().slice(0, 160) : undefined,
+            });
+          } catch {
+            // Skip invalid/unsafe external URLs
+          }
+        }
+      }
       if (learningResources.length === 0) {
         try {
           const searchRes = await ResourceFinderService.findFreeResources({
-            courseName: String(req.body.name || "").trim(),
-            description: String(req.body.description || "").trim(),
+            courseName,
+            description: typeof body.description === "string" ? body.description.trim() : "",
             topics: parsedTopics,
             maxResources: Math.max(parsedTopics.length * 2, 6),
             userId: req.appUserId,
@@ -757,13 +1076,22 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       }
 
       const newCourse = db.addDomain({
-        ...req.body,
+        name: courseName,
+        description: typeof body.description === "string" ? body.description.trim() : "",
+        deadline: typeof body.deadline === "string" ? body.deadline.trim() : undefined,
+        syllabusModules: Array.isArray(body.syllabusModules) ? body.syllabusModules : undefined,
+        aiGenerated: Boolean(body.aiGenerated),
         topics: parsedTopics,
         learningResources,
         studentId: isStudent ? req.appUserId : undefined,
         instructorId: !isStudent ? req.appUserId : undefined,
-        instructor: req.body.instructor || (isTeacher ? req.currentUser!.name : "Curriculum Faculty"),
-        applyToAll: isStudent ? false : (req.body.applyToAll ?? true),
+        instructor:
+          typeof body.instructor === "string" && body.instructor.trim()
+            ? body.instructor.trim()
+            : isTeacher
+            ? req.currentUser!.name
+            : "Curriculum Faculty",
+        applyToAll: isStudent ? false : Boolean(body.applyToAll ?? true),
       });
 
       res.status(201).json({
@@ -771,7 +1099,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         resources: db.getResourcesByDomain(newCourse.id),
       });
     } catch (err: any) {
-      res.status(400).json({ error: err.message });
+      res.status(400).json({ error: sanitizeInternalError(err, "Failed to create course.") });
     }
   });
 
@@ -779,6 +1107,9 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     const user = db.getUserById(req.appUserId!);
     const domain = db.getDomainById(req.params.id);
     if (!user || !domain) return res.status(404).json({ error: "Course or user profile not found" });
+    if (!canViewCourse(getActor(req), domain)) {
+      return res.status(403).json({ error: "You are not authorized to enroll in this course." });
+    }
 
     if (!user.enrolledCourseIds) user.enrolledCourseIds = [];
     const isEnrolled = user.enrolledCourseIds.includes(domain.id);
@@ -808,17 +1139,36 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       "/api/v1/admin/courses/:id/deadline",
     ],
     requireRole("teacher", "admin"),
-    (req, res) => {
+    (req: AuthenticatedRequest, res) => {
+      const domain = db.getDomainById(req.params.id);
+      if (!domain) return res.status(404).json({ error: "Course not found" });
+      if (!canManageCourse(getActor(req), domain)) {
+        return res.status(403).json({ error: "You are not authorized to update this course." });
+      }
       try {
-        const updated = db.updateDomain(req.params.id, req.body);
+        const body = isPlainObject(req.body) ? req.body : {};
+        const updated = db.updateDomain(req.params.id, {
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.description !== undefined ? { description: body.description } : {}),
+          ...(body.deadline !== undefined ? { deadline: body.deadline } : {}),
+          ...(body.instructor !== undefined ? { instructor: body.instructor } : {}),
+          ...(body.status !== undefined ? { status: body.status } : {}),
+          ...(body.topics !== undefined ? { topics: body.topics } : {}),
+          ...(body.appliedToAll !== undefined ? { appliedToAll: body.appliedToAll } : {}),
+        });
         res.json(updated);
       } catch (err: any) {
-        res.status(400).json({ error: err.message });
+        res.status(400).json({ error: sanitizeInternalError(err, "Failed to update course.") });
       }
     }
   );
 
-  app.delete(["/api/v1/courses/:id", "/api/v1/admin/courses/:id"], requireRole("teacher", "admin"), (req, res) => {
+  app.delete(["/api/v1/courses/:id", "/api/v1/admin/courses/:id"], requireRole("teacher", "admin"), (req: AuthenticatedRequest, res) => {
+    const domain = db.getDomainById(req.params.id);
+    if (!domain) return res.status(404).json({ error: "Course not found" });
+    if (!canManageCourse(getActor(req), domain)) {
+      return res.status(403).json({ error: "You are not authorized to delete this course." });
+    }
     const success = db.deleteDomain(req.params.id);
     if (success) res.json({ success: true });
     else res.status(404).json({ error: "Course not found" });
@@ -832,23 +1182,41 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       "/api/v1/admin/courses/:id/assign-students",
     ],
     requireRole("teacher", "admin"),
-    (req, res) => {
+    (req: AuthenticatedRequest, res) => {
+      const domain = db.getDomainById(req.params.id);
+      if (!domain) return res.status(404).json({ error: "Course not found" });
+      if (!canManageCourse(getActor(req), domain)) {
+        return res.status(403).json({ error: "You are not authorized to assign students to this course." });
+      }
       const { studentIds } = req.body || {};
       try {
-        const updatedCourse = db.assignStudentsToCourse(req.params.id, studentIds || []);
+        const safeIds = Array.isArray(studentIds) ? studentIds.map((s) => String(s)) : [];
+        const updatedCourse = db.assignStudentsToCourse(req.params.id, safeIds);
         res.json(updatedCourse);
       } catch (err: any) {
-        res.status(400).json({ error: err.message });
+        res.status(400).json({ error: sanitizeInternalError(err, "Failed to assign students.") });
       }
     }
   );
 
-  app.post("/api/v1/admin/courses/:id/competencies", requireRole("teacher", "admin"), (req, res) => {
+  app.post("/api/v1/admin/courses/:id/competencies", requireRole("teacher", "admin"), (req: AuthenticatedRequest, res) => {
+    const domain = db.getDomainById(req.params.id);
+    if (!domain) return res.status(404).json({ error: "Course not found" });
+    if (!canManageCourse(getActor(req), domain)) {
+      return res.status(403).json({ error: "You are not authorized to modify competencies for this course." });
+    }
     try {
-      const comp = db.addCompetency({ domainId: req.params.id, ...req.body });
+      const body = isPlainObject(req.body) ? req.body : {};
+      const name = typeof body.name === "string" ? body.name.trim() : "";
+      if (!name) return res.status(400).json({ error: "Competency name is required." });
+      const comp = db.addCompetency({
+        domainId: req.params.id,
+        name,
+        description: typeof body.description === "string" ? body.description.trim() : "",
+      });
       res.status(201).json(comp);
     } catch (err: any) {
-      res.status(400).json({ error: err.message });
+      res.status(400).json({ error: sanitizeInternalError(err, "Failed to add competency.") });
     }
   });
 
@@ -882,7 +1250,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       });
 
       const questions: Question[] = response.data.questions.map((q: any) => ({
-        id: `q-ai-${Math.random().toString(36).substr(2, 9)}`,
+        id: makeShortId("q-ai"),
         assessmentId: "",
         competencyId: q.competency_id || effectiveComps[0]?.id || "comp-gen-1",
         questionText: q.question_text,
@@ -909,12 +1277,24 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
           provider: "Local AI Curriculum Engine",
         });
       }
-      return res.status(500).json({ error: err?.message || "Failed to generate questions" });
+      return res.status(500).json({ error: "Failed to generate questions" });
     }
   });
 
-  app.get("/api/v1/assessment-templates", (_req, res) => {
-    res.json(db.getAssessmentTemplates());
+  app.get("/api/v1/assessment-templates", (req: AuthenticatedRequest, res) => {
+    const actor = getActor(req);
+    const all = db.getAssessmentTemplates();
+    if (actor.role === "admin") {
+      return res.json(all);
+    }
+    if (actor.role === "teacher") {
+      return res.json(all.filter((t) => canManageAssessment(actor, t)));
+    }
+    return res.json(
+      all
+        .filter((t) => canStudentAccessTemplate(actor.userId, t))
+        .map(toStudentSafeTemplate)
+    );
   });
 
   app.post(
@@ -922,32 +1302,73 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     requireRole("teacher", "admin"),
     (req: AuthenticatedRequest, res) => {
       try {
+        const actor = getActor(req);
+        const body = isPlainObject(req.body) ? req.body : {};
+        const domain = typeof body.domainId === "string" ? db.getDomainById(body.domainId) : undefined;
+        if (!domain) {
+          return res.status(404).json({ error: "Course not found" });
+        }
+        if (!canManageCourse(actor, domain)) {
+          return res.status(403).json({ error: "You are not authorized to create exams for this course." });
+        }
         const template = db.createAssessmentTemplate({
-          ...req.body,
+          domainId: domain.id,
+          title: typeof body.title === "string" ? body.title.trim() : "Scheduled Assessment",
+          description: typeof body.description === "string" ? body.description.trim() : "",
+          timeLimitMinutes: Number(body.timeLimitMinutes) || 45,
+          deadline: typeof body.deadline === "string" ? body.deadline.trim() : undefined,
+          proctoringStrict: Boolean(body.proctoringStrict),
+          questions: Array.isArray(body.questions) ? body.questions : undefined,
+          questionCount: body.questionCount !== undefined ? Number(body.questionCount) : undefined,
+          isPublished: body.isPublished !== undefined ? Boolean(body.isPublished) : true,
+          assignedStudentIds: Array.isArray(body.assignedStudentIds)
+            ? body.assignedStudentIds.map((id: any) => String(id))
+            : undefined,
           createdBy:
             req.currentUser?.name ||
             (req.userAccess!.role === "teacher" ? "Faculty Instructor" : "Administrator"),
+          createdById: req.appUserId!,
         });
         res.status(201).json(template);
       } catch (err: any) {
-        res.status(400).json({ error: err.message });
+        res.status(400).json({ error: sanitizeInternalError(err, "Failed to create assessment template.") });
       }
     }
   );
 
-  app.patch("/api/v1/admin/assessment-templates/:id", requireRole("teacher", "admin"), (req, res) => {
+  app.patch("/api/v1/admin/assessment-templates/:id", requireRole("teacher", "admin"), (req: AuthenticatedRequest, res) => {
+    const existing = db.getAssessmentTemplate(req.params.id);
+    if (!existing) return res.status(404).json({ error: "Assessment template not found" });
+    if (!canManageAssessment(getActor(req), existing)) {
+      return res.status(403).json({ error: "You are not authorized to update this assessment template." });
+    }
     try {
-      const updated = db.updateAssessmentTemplate(req.params.id, req.body);
+      const body = isPlainObject(req.body) ? req.body : {};
+      const updated = db.updateAssessmentTemplate(req.params.id, {
+        ...(body.title !== undefined ? { title: body.title } : {}),
+        ...(body.description !== undefined ? { description: body.description } : {}),
+        ...(body.timeLimitMinutes !== undefined ? { timeLimitMinutes: body.timeLimitMinutes } : {}),
+        ...(body.deadline !== undefined ? { deadline: body.deadline } : {}),
+        ...(body.isPublished !== undefined ? { isPublished: body.isPublished } : {}),
+        ...(body.proctoringStrict !== undefined ? { proctoringStrict: body.proctoringStrict } : {}),
+        ...(body.assignedStudentIds !== undefined ? { assignedStudentIds: body.assignedStudentIds } : {}),
+        ...(body.questions !== undefined ? { questions: body.questions } : {}),
+      });
       res.json(updated);
     } catch (err: any) {
-      res.status(400).json({ error: err.message });
+      res.status(400).json({ error: sanitizeInternalError(err, "Failed to update assessment template.") });
     }
   });
 
   app.delete(
     ["/api/v1/assessment-templates/:id", "/api/v1/admin/assessment-templates/:id"],
     requireRole("teacher", "admin"),
-    (req, res) => {
+    (req: AuthenticatedRequest, res) => {
+      const existing = db.getAssessmentTemplate(req.params.id);
+      if (!existing) return res.status(404).json({ error: "Assessment template not found" });
+      if (!canManageAssessment(getActor(req), existing)) {
+        return res.status(403).json({ error: "You are not authorized to delete this assessment template." });
+      }
       const success = db.deleteAssessmentTemplate(req.params.id);
       if (success) res.json({ success: true });
       else res.status(404).json({ error: "Assessment template not found" });
@@ -962,13 +1383,19 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       "/api/v1/admin/assessment-templates/:id/assign-students",
     ],
     requireRole("teacher", "admin"),
-    (req, res) => {
+    (req: AuthenticatedRequest, res) => {
+      const existing = db.getAssessmentTemplate(req.params.id);
+      if (!existing) return res.status(404).json({ error: "Assessment template not found" });
+      if (!canManageAssessment(getActor(req), existing)) {
+        return res.status(403).json({ error: "You are not authorized to assign students to this exam." });
+      }
       const { studentIds } = req.body || {};
       try {
-        const updatedTemplate = db.assignStudentsToExam(req.params.id, studentIds || []);
+        const safeIds = Array.isArray(studentIds) ? studentIds.map((s) => String(s)) : [];
+        const updatedTemplate = db.assignStudentsToExam(req.params.id, safeIds);
         res.json(updatedTemplate);
       } catch (err: any) {
-        res.status(400).json({ error: err.message });
+        res.status(400).json({ error: sanitizeInternalError(err, "Failed to assign students.") });
       }
     }
   );
@@ -978,6 +1405,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   app.post("/api/v1/assessments", async (req: AuthenticatedRequest, res) => {
     const { domainId, templateId, aiGenerated, count, difficulty, timeLimitMinutes, deadline } = req.body || {};
     const userId = req.appUserId!;
+    const actor = getActor(req);
 
     if (!domainId && !templateId) {
       return res.status(400).json({ error: "domainId or templateId is required" });
@@ -995,8 +1423,16 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       if (!template) {
         return res.status(404).json({ error: "This scheduled exam has been deleted by the instructor and is no longer available." });
       }
-      const assessment = db.createAssessment(userId, targetDomainId, undefined, templateId, timeLimitMinutes, deadline);
+      if (actor.role === "student" && !canStudentAccessTemplate(userId, template)) {
+        return res.status(403).json({ error: "You are not authorized to start this assessment." });
+      }
+      // Server enforces template timer/deadline; ignore client overrides
+      const assessment = db.createAssessment(userId, template.domainId, undefined, templateId);
       return res.json(toStudentSafeAssessment(assessment));
+    }
+
+    if (domain && !canViewCourse(actor, domain)) {
+      return res.status(403).json({ error: "You are not authorized to start an assessment for this course." });
     }
 
     const features = db.getFeatureFlags();
@@ -1013,7 +1449,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         });
 
         const customQuestions: Question[] = response.data.questions.map((q: any) => ({
-          id: `q-ai-${Math.random().toString(36).substr(2, 9)}`,
+          id: makeShortId("q-ai"),
           assessmentId: "",
           competencyId: q.competency_id || competencies[0]?.id || "comp-py-fund",
           questionText: q.question_text,
@@ -1072,11 +1508,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     if (!assessment) {
       return res.status(404).json({ error: "Assessment not found" });
     }
-    if (
-      assessment.studentId !== req.appUserId &&
-      req.userAccess!.role !== "admin" &&
-      req.userAccess!.role !== "teacher"
-    ) {
+    if (!canAccessSubmission(getActor(req), assessment)) {
       return res.status(403).json({ error: "You are not authorized to access this assessment." });
     }
     res.json(toStudentSafeAssessment(assessment));
@@ -1088,14 +1520,12 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     if (!existing) {
       return res.status(404).json({ error: "Assessment not found" });
     }
-    if (
-      existing.studentId !== req.appUserId &&
-      req.userAccess!.role !== "admin" &&
-      req.userAccess!.role !== "teacher"
-    ) {
+    if (existing.studentId !== req.appUserId) {
       return res.status(403).json({ error: "You cannot submit another user's assessment." });
     }
-
+    if (answers !== undefined && !isPlainObject(answers)) {
+      return res.status(400).json({ error: "Answers must be a JSON object." });
+    }
     if (!answers && !autoSubmittedReason) {
       return res.status(400).json({ error: "Answers are required" });
     }
@@ -1109,6 +1539,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
       const features = db.getFeatureFlags();
       if (features.enableAIAssessments) {
+        const studentOwnerId = assessment.studentId;
+        const ownerPrefs = db.getUserById(studentOwnerId)?.learningPreferences || req.currentUser!.learningPreferences;
         Promise.resolve().then(async () => {
           try {
             const assessmentScores = Object.values(result.topicBreakdown).map((tb) => ({
@@ -1118,15 +1550,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
             }));
 
             const gapAnalysis = await SkillGapAnalyzerService.analyzeSkillGaps({
-              studentId: req.appUserId!,
+              studentId: studentOwnerId,
               domainId: assessment.domainId,
               assessmentScores,
-              learningPreferences: req.currentUser!.learningPreferences,
+              learningPreferences: ownerPrefs,
             });
 
             gapAnalysis.data.skill_gaps.forEach((gap: any) => {
               const found = db.data.skillGaps.find(
-                (g) => g.studentId === req.appUserId && g.competencyId === gap.competency_id
+                (g) => g.studentId === studentOwnerId && g.competencyId === gap.competency_id
               );
               if (found) {
                 found.level = gap.level;
@@ -1160,7 +1592,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         masterySummary,
       });
     } catch (err: any) {
-      res.status(400).json({ error: err.message });
+      const code = err?.statusCode === 409 ? 409 : 400;
+      res.status(code).json({ error: sanitizeInternalError(err, "Failed to submit assessment.") });
     }
   });
 
@@ -1215,7 +1648,8 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         const profile = masteryService.getStudentMasteryProfile(targetStudentId);
         return res.json(profile);
       } catch (err: any) {
-        return res.status(500).json({ error: err?.message || "Failed to evaluate student mastery." });
+        console.error("[Mastery API] Failed to evaluate student mastery:", err?.message || err);
+        return res.status(500).json({ error: "Failed to evaluate student mastery." });
       }
     }
   );
@@ -1619,10 +2053,16 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
   app.post("/api/v1/materials", (req: AuthenticatedRequest, res) => {
     const { fileName, fileType, content } = req.body || {};
-    if (!fileName || !content) {
-      return res.status(400).json({ error: "fileName and content are required" });
+    const validated = validateMaterialUpload(fileName, fileType, content);
+    if (validated.ok === false) {
+      return res.status(400).json({ error: validated.error });
     }
-    const material = db.addMaterial(req.appUserId!, fileName, fileType || "text/plain", content);
+    const material = db.addMaterial(
+      req.appUserId!,
+      validated.fileName,
+      validated.fileType,
+      validated.content
+    );
     res.json(material);
   });
 
@@ -1683,7 +2123,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         latencyMs: Date.now() - startLog,
       });
 
-      return res.json(quiz);
+      return res.json(toStudentSafeQuiz(quiz));
     } catch (err: any) {
       console.warn("AI Quiz Generator fallback triggered:", err?.message || err);
       const sentences = material.content
@@ -1726,12 +2166,12 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       }
 
       const quiz = db.createQuiz(userId, materialId, `Reading Quiz: ${material.fileName}`, mockQuestions);
-      return res.json(quiz);
+      return res.json(toStudentSafeQuiz(quiz));
     }
   });
 
   app.get("/api/v1/quizzes", (req: AuthenticatedRequest, res) => {
-    res.json(db.getQuizzes(req.appUserId!));
+    res.json(db.getQuizzes(req.appUserId!).map(toStudentSafeQuiz));
   });
 
   app.get("/api/v1/quizzes/:id", (req: AuthenticatedRequest, res) => {
@@ -1742,7 +2182,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     if (quiz.studentId !== req.appUserId && req.userAccess!.role !== "admin") {
       return res.status(403).json({ error: "Access denied" });
     }
-    res.json(quiz);
+    res.json(toStudentSafeQuiz(quiz));
   });
 
   app.post("/api/v1/quizzes/:id/submit", (req: AuthenticatedRequest, res) => {
@@ -1754,15 +2194,19 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     if (quiz.studentId !== req.appUserId && req.userAccess!.role !== "admin") {
       return res.status(403).json({ error: "Access denied" });
     }
-    if (!answers) {
-      return res.status(400).json({ error: "Answers are required" });
+    if (!isPlainObject(answers)) {
+      return res.status(400).json({ error: "Answers object is required" });
     }
 
     try {
       const attempt = db.submitQuizAttempt(req.params.id, req.appUserId!, answers);
-      res.json(attempt);
+      const completedQuiz = db.getQuiz(req.params.id);
+      res.json({
+        ...attempt,
+        quiz: completedQuiz,
+      });
     } catch (err: any) {
-      res.status(400).json({ error: err.message });
+      res.status(400).json({ error: sanitizeInternalError(err, "Failed to submit quiz.") });
     }
   });
 
@@ -1791,7 +2235,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         });
 
         const customQuestions: Question[] = response.data.questions.map((q: any) => ({
-          id: `q-practice-${Math.random().toString(36).substr(2, 9)}`,
+          id: makeShortId("q-practice"),
           assessmentId: "",
           competencyId: q.competency_id || comp.id,
           questionText: q.question_text,
@@ -1827,11 +2271,12 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       "/api/v1/admin/student-analysis",
     ],
     requireRole("teacher", "admin"),
-    (req, res) => {
+    (req: AuthenticatedRequest, res) => {
+      const allowedStudentIds = getAccessibleStudentIdSet(getActor(req));
       if (req.path.includes("student-analysis")) {
-        return res.json(db.getStudentAnalysis());
+        return res.json(db.getStudentAnalysis(allowedStudentIds));
       }
-      res.json(db.getStudentAssessmentReports());
+      res.json(db.getStudentAssessmentReports(allowedStudentIds));
     }
   );
 
@@ -1842,9 +2287,15 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       "/api/v1/teacher/student-control",
     ],
     requireRole("teacher", "admin"),
-    (req, res) => {
+    (req: AuthenticatedRequest, res) => {
       const { action, studentId } = req.body || {};
-      const targetStudentId = req.params.id || studentId;
+      const targetStudentId = String(req.params.id || studentId || "").trim();
+      if (!targetStudentId) {
+        return res.status(400).json({ error: "studentId is required." });
+      }
+      if (!canAccessStudent(getActor(req), targetStudentId)) {
+        return res.status(403).json({ error: "Access denied. You are not authorized to manage this student." });
+      }
       try {
         if (action === "reset_assessments") {
           db.resetStudentAssessments(targetStudentId);
@@ -1852,7 +2303,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         }
         return res.status(400).json({ error: "Invalid control action specified." });
       } catch (err: any) {
-        return res.status(400).json({ error: err.message });
+        return res.status(400).json({ error: sanitizeInternalError(err, "Student control action failed.") });
       }
     }
   );
@@ -1864,12 +2315,16 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       "/api/v1/admin/assessment-submissions",
     ],
     requireRole("teacher", "admin"),
-    (_req, res) => {
-      res.json(db.getAssessmentSubmissions());
+    (req: AuthenticatedRequest, res) => {
+      const allowedStudentIds = getAccessibleStudentIdSet(getActor(req));
+      res.json(db.getAssessmentSubmissions(allowedStudentIds));
     }
   );
 
-  app.get("/api/v1/admin/reports/student/:id", requireRole("teacher", "admin"), (req, res) => {
+  app.get("/api/v1/admin/reports/student/:id", requireRole("teacher", "admin"), (req: AuthenticatedRequest, res) => {
+    if (!canAccessStudent(getActor(req), req.params.id)) {
+      return res.status(403).json({ error: "Access denied. You are not authorized to view this student's report." });
+    }
     const report = db.getSingleStudentReport(req.params.id);
     if (!report) return res.status(404).json({ error: "Student report not found" });
     res.json(report);
@@ -1909,8 +2364,19 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
   app.post("/api/v1/ai-tutor/conversations", (req: AuthenticatedRequest, res) => {
     const { title, domainId, competencyId } = req.body || {};
     const userId = req.appUserId!;
+    if (domainId) {
+      const domain = db.getDomainById(String(domainId));
+      if (domain && !canViewCourse(getActor(req), domain)) {
+        return res.status(403).json({ error: "You are not authorized to reference this course." });
+      }
+    }
     const ctx = db.getStudentTutorContext(userId);
-    const newConv = db.createAITutorConversation(userId, title || "New Study Chat", domainId, competencyId);
+    const newConv = db.createAITutorConversation(
+      userId,
+      typeof title === "string" && title.trim() ? title.trim().slice(0, 120) : "New Study Chat",
+      domainId ? String(domainId) : undefined,
+      competencyId ? String(competencyId) : undefined
+    );
     const welcome =
       ctx.enrolledCourses.length > 0
         ? `New session started! I can see your **${ctx.enrolledCourses.length} enrolled course(s)** (${ctx.enrolledCourses
@@ -1943,6 +2409,11 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
     }
 
     const cleanMessage = String(message).trim();
+    if (cleanMessage.length > MAX_TUTOR_MESSAGE_LENGTH) {
+      return res.status(400).json({
+        error: `Message exceeds maximum allowed length of ${MAX_TUTOR_MESSAGE_LENGTH} characters.`,
+      });
+    }
     let targetConv = conversationId ? db.getAITutorConversation(conversationId) : undefined;
     if (!targetConv) {
       if (conversationId) {
@@ -2001,7 +2472,7 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       res.json(db.getAITutorConversation(targetConv.id));
     } catch (err: any) {
       console.error("AI Tutor route error:", err);
-      res.status(500).json({ error: err?.message || "Failed to generate tutor response" });
+      res.status(500).json({ error: "Failed to generate tutor response" });
     }
   });
 
@@ -2013,13 +2484,19 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
   app.post("/api/v1/ai/config", requireRole("admin"), (req, res) => {
     const { provider, model, apiKey, baseUrl } = req.body || {};
-    aiConfigManager.updateConfig({
-      ...(provider ? { provider } : {}),
-      ...(model ? { model } : {}),
-      ...(apiKey !== undefined ? { apiKey } : {}),
-      ...(baseUrl !== undefined ? { baseUrl } : {}),
-    });
-    res.json(aiConfigManager.getPublicConfig());
+    try {
+      aiConfigManager.updateConfig({
+        ...(provider ? { provider } : {}),
+        ...(model ? { model } : {}),
+        ...(apiKey !== undefined ? { apiKey } : {}),
+        ...(baseUrl !== undefined ? { baseUrl } : {}),
+      });
+      return res.json(aiConfigManager.getPublicConfig());
+    } catch (err: any) {
+      return res.status(400).json({
+        error: sanitizeInternalError(err, "Invalid AI provider configuration."),
+      });
+    }
   });
 
   app.post("/api/v1/ai/test", requireRole("admin"), async (_req, res) => {
@@ -2036,9 +2513,10 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         latencyMs: Date.now() - start,
       });
     } catch (err: any) {
+      console.error("[AI Test] Failed:", err?.message || err);
       res.status(500).json({
         success: false,
-        error: err.message || "Failed to execute test generation",
+        error: err instanceof UnsafeUrlError ? err.message : "Failed to execute test generation",
         latencyMs: Date.now() - start,
       });
     }
@@ -2098,9 +2576,13 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
         return res.status(400).json({ error: "Name, URL, and description are required fields." });
       }
 
-      let formattedUrl = String(url).trim();
-      if (!formattedUrl.startsWith("http://") && !formattedUrl.startsWith("https://")) {
-        formattedUrl = `https://${formattedUrl}`;
+      let formattedUrl: string;
+      try {
+        formattedUrl = validateExternalHttpUrl(url, true);
+      } catch (urlErr: any) {
+        return res.status(400).json({
+          error: urlErr instanceof UnsafeUrlError ? urlErr.message : "Invalid practice source URL.",
+        });
       }
 
       const newSource = practiceSourcesStore.addSource({
@@ -2132,7 +2614,11 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
       res.status(201).json(newSource);
     } catch (err: any) {
-      res.status(500).json({ error: err.message || "Failed to add practice source" });
+      if (err instanceof UnsafeUrlError) {
+        return res.status(400).json({ error: err.message });
+      }
+      console.error("[Practice Sources] Failed to add source:", err?.message || err);
+      res.status(500).json({ error: "Failed to add practice source" });
     }
   });
 
@@ -2164,6 +2650,19 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       });
     }
   }
+
+  // Global error handler — return safe JSON without stack traces or internal details
+  app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    if (res.headersSent) return;
+    if (err?.type === "entity.parse.failed") {
+      return res.status(400).json({ error: "Malformed JSON request body." });
+    }
+    if (err?.type === "entity.too.large" || err?.status === 413) {
+      return res.status(413).json({ error: "Request payload exceeds the maximum allowed size." });
+    }
+    console.error("[Server Error]", err?.message || err);
+    return res.status(500).json({ error: "An unexpected server error occurred." });
+  });
 
   return app;
 }

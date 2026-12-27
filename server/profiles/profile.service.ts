@@ -10,6 +10,7 @@ import type {
   UpdateOwnProfileInput,
   User,
 } from "../../src/types";
+import { canAccessStudent } from "../auth/policies";
 import { db } from "../db";
 import { masteryService } from "../mastery/mastery.service";
 
@@ -444,7 +445,12 @@ export function buildPublicUserProfile(
   viewer: { userId: string; role: User["role"] }
 ): PublicUserProfile {
   const isOwner = viewer.userId === targetUser.id;
-  const canViewEmail = isOwner || viewer.role === "teacher" || viewer.role === "admin";
+  const canViewEmail =
+    isOwner ||
+    viewer.role === "admin" ||
+    (viewer.role === "teacher" &&
+      targetUser.role === "student" &&
+      canAccessStudent({ userId: viewer.userId, role: viewer.role }, targetUser.id));
 
   const base: PublicUserProfile = {
     id: targetUser.id,

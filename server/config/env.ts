@@ -76,6 +76,51 @@ export function getTrustedOrigins(env: NodeJS.ProcessEnv = process.env): string[
   return Array.from(origins);
 }
 
+export function getAllowedCorsOrigins(env: NodeJS.ProcessEnv = process.env): string[] {
+  const origins = new Set<string>(getTrustedOrigins(env));
+  const raw = env.CORS_ALLOWED_ORIGINS?.trim();
+  if (raw) {
+    for (const part of raw.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed || !isSetAndNonPlaceholder(trimmed)) continue;
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+          origins.add(parsed.origin);
+        }
+      } catch {
+        // Ignore malformed origin entry
+      }
+    }
+  }
+  return Array.from(origins);
+}
+
+export function getFrameAncestors(env: NodeJS.ProcessEnv = process.env): string[] {
+  const sources = new Set<string>(["'self'"]);
+  const raw = env.FRAME_ANCESTORS?.trim();
+  if (raw) {
+    for (const part of raw.split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed || trimmed === "*") continue;
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === "https:" || (env.NODE_ENV !== "production" && parsed.protocol === "http:")) {
+          sources.add(parsed.origin);
+        }
+      } catch {
+        // Ignore invalid origin entry
+      }
+    }
+  }
+  // Allow Google AI Studio preview framing outside strict production overrides unless explicitly set
+  if (env.NODE_ENV !== "production") {
+    sources.add("https://aistudio.google.com");
+    sources.add("https://*.google.com");
+  }
+  return Array.from(sources);
+}
+
 export function validateProductionConfig(
   env: NodeJS.ProcessEnv = process.env
 ): ProductionEnvValidationResult {
@@ -148,6 +193,12 @@ export function validateProductionConfig(
     } catch {
       // Handled above
     }
+  }
+
+  if (env.DB_SSL_STRICT === "false") {
+    warnings.push(
+      "DB_SSL_STRICT is set to false. Database TLS certificate verification is disabled in production; set DB_SSL_STRICT=true and provide DB_SSL_CA if your provider uses a custom CA."
+    );
   }
 
   return {

@@ -6,3 +6,11 @@ coverage/
 *.log
 .env*
 !.env.example
+db.json
+db.json.*
+*.bak
+*.backup
+*.sqlite
+*.sqlite3
+*.db
+

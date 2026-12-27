@@ -63,7 +63,56 @@ export interface DatabaseSchema {
   studyReminders?: StudyReminder[];
 }
 
-const hashPassword = (pwd: string) => crypto.createHash("sha256").update(pwd).digest("hex");
+const SCRYPT_KEY_LENGTH = 64;
+const LEGACY_SHA256_RE = /^[a-f0-9]{64}$/i;
+
+export function makeSecureId(prefix: string): string {
+  return `${prefix}-${crypto.randomBytes(9).toString("hex")}`;
+}
+
+export function hashPassword(pwd: string): string {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(String(pwd), salt, SCRYPT_KEY_LENGTH).toString("hex");
+  return `scrypt$${salt}$${derived}`;
+}
+
+export function verifyPassword(
+  pwd: string,
+  storedHash: string
+): { valid: boolean; needsRehash: boolean } {
+  if (!pwd || !storedHash) return { valid: false, needsRehash: false };
+
+  if (storedHash.startsWith("scrypt$")) {
+    const parts = storedHash.split("$");
+    if (parts.length !== 3) return { valid: false, needsRehash: false };
+    const [, salt, expectedHex] = parts;
+    if (!salt || !expectedHex) return { valid: false, needsRehash: false };
+    try {
+      const derived = crypto.scryptSync(String(pwd), salt, SCRYPT_KEY_LENGTH);
+      const expected = Buffer.from(expectedHex, "hex");
+      if (derived.length !== expected.length) return { valid: false, needsRehash: false };
+      return { valid: crypto.timingSafeEqual(derived, expected), needsRehash: false };
+    } catch {
+      return { valid: false, needsRehash: false };
+    }
+  }
+
+  // Backward-compatible verification of legacy unsalted SHA-256 hashes (upgraded on success)
+  if (LEGACY_SHA256_RE.test(storedHash)) {
+    const incoming = crypto.createHash("sha256").update(String(pwd)).digest();
+    const expected = Buffer.from(storedHash, "hex");
+    if (incoming.length === expected.length && crypto.timingSafeEqual(incoming, expected)) {
+      return { valid: true, needsRehash: true };
+    }
+  }
+
+  return { valid: false, needsRehash: false };
+}
+
+function isDemoSeedEnabled(): boolean {
+  if (process.env.ENABLE_DEMO_SEED === "true") return true;
+  return process.env.NODE_ENV !== "production";
+}
 
 const DEFAULT_FEATURE_FLAGS: FeatureFlags = {
   enableAIAssessments: true,
@@ -603,29 +652,39 @@ class Database {
   }
 
   public save() {
+    const tmpPath = `${DB_PATH}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
     try {
-      fs.writeFileSync(DB_PATH, JSON.stringify(this.data, null, 2), "utf-8");
+      const payload = JSON.stringify(this.data, null, 2);
+      fs.writeFileSync(tmpPath, payload, "utf-8");
+      fs.renameSync(tmpPath, DB_PATH);
     } catch (e) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {
+        // Ignore cleanup failure
+      }
       console.error("Failed to write to DB path:", e);
     }
   }
 
   private ensureSeedData() {
-    // 1. Users
-    if (!this.data.users || this.data.users.length === 0) {
-      this.data.users = [...DEFAULT_USERS];
-    } else {
-      // Ensure admin and demo accounts always exist
-      DEFAULT_USERS.forEach(defU => {
-        const found = this.data.users.find(u => u.email.toLowerCase() === defU.email.toLowerCase());
-        if (!found) {
-          this.data.users.push(defU);
-        } else {
-          // Sync role and password if not set
-          if (!found.role) found.role = defU.role;
-          if (!found.passwordHash) found.passwordHash = defU.passwordHash;
-        }
-      });
+    // 1. Users — NEVER seed hardcoded default accounts in production unless explicitly opted in
+    if (isDemoSeedEnabled()) {
+      if (!this.data.users || this.data.users.length === 0) {
+        this.data.users = [...DEFAULT_USERS];
+      } else {
+        DEFAULT_USERS.forEach(defU => {
+          const found = this.data.users.find(u => u.email.toLowerCase() === defU.email.toLowerCase());
+          if (!found) {
+            this.data.users.push(defU);
+          } else {
+            if (!found.role) found.role = defU.role;
+            if (!found.passwordHash) found.passwordHash = defU.passwordHash;
+          }
+        });
+      }
+    } else if (!this.data.users) {
+      this.data.users = [];
     }
 
     // 2. Domains
@@ -746,7 +805,7 @@ class Database {
       return existing;
     }
     const newUser: User = {
-      id: `user-${Math.random().toString(36).substr(2, 9)}`,
+      id: makeSecureId("user"),
       email,
       name,
       role,
@@ -764,9 +823,12 @@ class Database {
     if (existing) {
       throw new Error("Email is already registered in the platform");
     }
+    if (!password || String(password).length < 8) {
+      throw new Error("Password must be at least 8 characters long");
+    }
     const passwordHash = hashPassword(password);
     const newUser: User = {
-      id: `user-${Math.random().toString(36).substr(2, 9)}`,
+      id: makeSecureId("user"),
       email,
       name,
       role,
@@ -782,15 +844,17 @@ class Database {
 
   public loginWithPassword(email: string, password: string): User | undefined {
     const user = this.data.users.find(u => u.email.toLowerCase() === email.toLowerCase());
-    if (!user) return undefined;
+    if (!user || !user.passwordHash) return undefined;
     if (user.disabled) {
       throw new Error("This account has been disabled by the administrator.");
     }
-    const incomingHash = hashPassword(password);
-    if (user.passwordHash === incomingHash || (!user.passwordHash && password === "student123")) {
-      return user;
+    const check = verifyPassword(password, user.passwordHash);
+    if (!check.valid) return undefined;
+    if (check.needsRehash) {
+      user.passwordHash = hashPassword(password);
+      this.save();
     }
-    return undefined;
+    return user;
   }
 
   public registerOrLoginGoogleUser(email: string, name: string): User {
@@ -802,7 +866,7 @@ class Database {
       return existing;
     }
     const newUser: User = {
-      id: `user-${Math.random().toString(36).substr(2, 9)}`,
+      id: makeSecureId("user"),
       email,
       name,
       role: "student",
@@ -914,10 +978,14 @@ class Database {
     );
     if (!user || !user.passwordHash || !password) return null;
 
-    const incoming = Buffer.from(hashPassword(password), "hex");
-    const stored = Buffer.from(user.passwordHash, "hex");
-    if (incoming.length !== stored.length) return null;
-    if (!crypto.timingSafeEqual(incoming, stored)) return null;
+    const check = verifyPassword(password, user.passwordHash);
+    if (!check.valid) return null;
+
+    // Transparently upgrade legacy SHA-256 hash to salted scrypt on verified proof
+    if (check.needsRehash) {
+      user.passwordHash = hashPassword(password);
+      this.save();
+    }
     return user;
   }
 
@@ -927,13 +995,15 @@ class Database {
     if (existing) {
       throw new Error("A user with this email already exists");
     }
-    const password = params.password || "welcome123";
+    if (!params.password || String(params.password).length < 8) {
+      throw new Error("Password must be at least 8 characters long.");
+    }
     const newUser: User = {
-      id: `user-${Math.random().toString(36).substr(2, 9)}`,
+      id: makeSecureId("user"),
       email: params.email,
       name: params.name,
       role: params.role || "student",
-      passwordHash: hashPassword(password),
+      passwordHash: hashPassword(params.password),
       learningPreferences: params.learningPreferences || "Standard Curriculum",
       createdAt: new Date().toISOString(),
       disabled: false
@@ -948,12 +1018,16 @@ class Database {
     const user = this.getUserById(id);
     if (!user) throw new Error("User not found");
 
-    if (updates.name !== undefined) user.name = updates.name;
-    if (updates.email !== undefined) user.email = updates.email;
+    if (updates.name !== undefined) user.name = String(updates.name).trim();
+    if (updates.email !== undefined) user.email = String(updates.email).trim();
     if (updates.role !== undefined) user.role = updates.role;
-    if (updates.disabled !== undefined) user.disabled = updates.disabled;
-    if (updates.featuresDisabled !== undefined) user.featuresDisabled = updates.featuresDisabled;
-    if (updates.learningPreferences !== undefined) user.learningPreferences = updates.learningPreferences;
+    if (updates.disabled !== undefined) user.disabled = Boolean(updates.disabled);
+    if (updates.featuresDisabled !== undefined && Array.isArray(updates.featuresDisabled)) {
+      user.featuresDisabled = updates.featuresDisabled.map((f) => String(f));
+    }
+    if (updates.learningPreferences !== undefined) {
+      user.learningPreferences = String(updates.learningPreferences);
+    }
 
     this.save();
     return user;
@@ -962,8 +1036,8 @@ class Database {
   public adminResetPassword(userId: string, newPassword: string): boolean {
     const user = this.getUserById(userId);
     if (!user) throw new Error("User not found");
-    if (!newPassword || newPassword.length < 4) {
-      throw new Error("Password must be at least 4 characters long");
+    if (!newPassword || String(newPassword).length < 8) {
+      throw new Error("Password must be at least 8 characters long");
     }
     user.passwordHash = hashPassword(newPassword);
     this.save();
@@ -994,10 +1068,23 @@ class Database {
   }
 
   public updateFeatureFlags(updates: Partial<FeatureFlags>): FeatureFlags {
-    this.data.featureFlags = {
-      ...this.data.featureFlags,
-      ...updates
-    };
+    const current = this.data.featureFlags || DEFAULT_FEATURE_FLAGS;
+    const allowedKeys: Array<keyof FeatureFlags> = [
+      "enableAIAssessments",
+      "enableAITutor",
+      "enableAIQuizStudio",
+      "enableStrictProctoring",
+      "enableFreePracticeSources",
+      "enableStudentRegistration",
+      "enablePeerDiscussions",
+    ];
+    const next: FeatureFlags = { ...current };
+    for (const key of allowedKeys) {
+      if (updates && typeof updates[key] === "boolean") {
+        next[key] = updates[key]!;
+      }
+    }
+    this.data.featureFlags = next;
     this.save();
     return this.data.featureFlags;
   }
@@ -1032,7 +1119,7 @@ class Database {
       topicName?: string;
     }>;
   }): LearningDomain {
-    const id = `domain-${Math.random().toString(36).substr(2, 7)}`;
+    const id = makeSecureId("domain");
     const baseName = params.name.trim();
     const isAppliedToAll = !params.studentId && Boolean(params.applyToAll);
 
@@ -1315,7 +1402,27 @@ class Database {
   public updateDomain(id: string, updates: Partial<LearningDomain>): LearningDomain {
     const domain = this.getDomainById(id);
     if (!domain) throw new Error("Course not found");
-    Object.assign(domain, updates);
+    if (updates.name !== undefined && String(updates.name).trim()) {
+      domain.name = String(updates.name).trim().slice(0, 180);
+    }
+    if (updates.description !== undefined) {
+      domain.description = String(updates.description).trim().slice(0, 2000);
+    }
+    if (updates.deadline !== undefined) {
+      domain.deadline = String(updates.deadline).trim();
+    }
+    if (updates.instructor !== undefined) {
+      domain.instructor = String(updates.instructor).trim().slice(0, 120);
+    }
+    if (updates.status === "active" || updates.status === "archived") {
+      domain.status = updates.status;
+    }
+    if (Array.isArray(updates.topics)) {
+      domain.topics = updates.topics.map((t) => String(t || "").trim()).filter(Boolean).slice(0, 40);
+    }
+    if (typeof updates.appliedToAll === "boolean" && !domain.studentId) {
+      domain.appliedToAll = updates.appliedToAll;
+    }
     this.save();
     return domain;
   }
@@ -1371,12 +1478,12 @@ class Database {
   }
 
   public addCompetency(params: { domainId: string; name: string; description: string }): Competency {
-    const id = `comp-${Math.random().toString(36).substr(2, 7)}`;
+    const id = makeSecureId("comp");
     const newComp: Competency = {
       id,
       domainId: params.domainId,
-      name: params.name,
-      description: params.description
+      name: String(params.name || "").trim().slice(0, 160),
+      description: String(params.description || "").trim().slice(0, 1000)
     };
     this.data.competencies.push(newComp);
     this.save();
@@ -1394,7 +1501,7 @@ class Database {
   public addQuestionToPool(q: Omit<Question, "id">): Question {
     const newQuestion: Question = {
       ...q,
-      id: `q-${Math.random().toString(36).substr(2, 9)}`
+      id: makeSecureId("q")
     };
     this.data.questions.push(newQuestion);
     this.save();
@@ -1886,6 +1993,9 @@ class Database {
     questions?: Question[];
     questionCount?: number;
     createdBy?: string;
+    createdById?: string;
+    isPublished?: boolean;
+    assignedStudentIds?: string[];
   }): AssessmentTemplate {
     const requestedCount = [30, 50].includes(Number(params.questionCount))
       ? Number(params.questionCount)
@@ -1901,7 +2011,7 @@ class Database {
 
     const normalizedQuestions: Question[] = rawQuestions.map((q, idx) => ({
       ...q,
-      id: q.id || `q-tmpl-${Math.random().toString(36).substr(2, 8)}-${idx}`,
+      id: q.id || `${makeSecureId("q-tmpl")}-${idx}`,
       questionType: q.questionType === "fill_blank" ? "fill_blank" : "mcq",
       options: q.questionType === "fill_blank" ? [] : q.options || [],
       correctAnswer:
@@ -1910,18 +2020,27 @@ class Database {
           : resolveCorrectAnswerText(q) || q.correctAnswer || ""
     }));
 
+    const safeTimeLimit = Math.min(
+      Math.max(Number(params.timeLimitMinutes) || (normalizedQuestions.length >= 50 ? 50 : 30), 5),
+      240
+    );
+
     const template: AssessmentTemplate = {
-      id: `template-${Math.random().toString(36).substr(2, 8)}`,
+      id: makeSecureId("template"),
       domainId: params.domainId,
-      title: params.title,
-      description: params.description,
-      timeLimitMinutes: params.timeLimitMinutes || (normalizedQuestions.length >= 50 ? 50 : 30),
+      title: String(params.title || "Assessment").trim().slice(0, 180),
+      description: String(params.description || "").trim().slice(0, 2000),
+      timeLimitMinutes: safeTimeLimit,
       deadline: params.deadline || new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
       proctoringStrict: params.proctoringStrict ?? true,
       questions: normalizedQuestions,
       createdBy: params.createdBy || "Administrator",
+      createdById: params.createdById,
       createdAt: new Date().toISOString(),
-      isPublished: true
+      isPublished: params.isPublished ?? true,
+      ...(Array.isArray(params.assignedStudentIds)
+        ? { assignedStudentIds: params.assignedStudentIds.map((id) => String(id)) }
+        : {}),
     };
     this.data.assessmentTemplates.push(template);
     this.save();
@@ -1931,7 +2050,33 @@ class Database {
   public updateAssessmentTemplate(id: string, updates: Partial<AssessmentTemplate>): AssessmentTemplate {
     const t = this.getAssessmentTemplate(id);
     if (!t) throw new Error("Assessment template not found");
-    Object.assign(t, updates);
+    if (updates.title !== undefined && String(updates.title).trim()) {
+      t.title = String(updates.title).trim().slice(0, 180);
+    }
+    if (updates.description !== undefined) {
+      t.description = String(updates.description).trim().slice(0, 2000);
+    }
+    if (updates.timeLimitMinutes !== undefined) {
+      const limit = Number(updates.timeLimitMinutes);
+      if (Number.isFinite(limit) && limit >= 5 && limit <= 240) {
+        t.timeLimitMinutes = Math.round(limit);
+      }
+    }
+    if (updates.deadline !== undefined) {
+      t.deadline = String(updates.deadline).trim();
+    }
+    if (typeof updates.proctoringStrict === "boolean") {
+      t.proctoringStrict = updates.proctoringStrict;
+    }
+    if (typeof updates.isPublished === "boolean") {
+      t.isPublished = updates.isPublished;
+    }
+    if (Array.isArray(updates.assignedStudentIds)) {
+      t.assignedStudentIds = updates.assignedStudentIds.map((sid) => String(sid));
+    }
+    if (Array.isArray(updates.questions) && updates.questions.length > 0) {
+      t.questions = updates.questions;
+    }
     this.save();
     return t;
   }
@@ -1944,8 +2089,10 @@ class Database {
     return true;
   }
 
-  public getAssessmentSubmissions(): Array<any> {
-    const results = this.data.assessmentResults || [];
+  public getAssessmentSubmissions(allowedStudentIds?: Set<string>): Array<any> {
+    const results = (this.data.assessmentResults || []).filter(
+      (res) => !allowedStudentIds || allowedStudentIds.has(res.studentId)
+    );
     return results.map(res => {
       const student = this.getUserById(res.studentId);
       const assessment = this.data.assessments.find(a => a.id === res.assessmentId);
@@ -1964,7 +2111,7 @@ class Database {
         assessmentId: res.assessmentId,
         studentId: res.studentId,
         studentName: student?.name || "Enrolled Student",
-        studentEmail: student?.email || "student@skillgap.ai",
+        studentEmail: student?.email || "",
         assessmentTitle: assessment?.title || "Competency Assessment",
         courseName: domain?.name || "Curriculum Domain",
         score: res.overallScore,
@@ -2014,11 +2161,19 @@ class Database {
       selectedQuestions = this.buildDomainQuestionSet(domainId, targetCount, customQuestions);
     }
 
-    const resolvedTimeLimit =
-      timeLimitMinutes ||
-      (selectedQuestions.length >= 50 ? 50 : selectedQuestions.length >= 30 ? 30 : 15);
+    const rawLimit =
+      timeLimitMinutes !== undefined && Number.isFinite(Number(timeLimitMinutes))
+        ? Math.min(Math.max(Math.round(Number(timeLimitMinutes)), 5), 180)
+        : selectedQuestions.length >= 50
+        ? 50
+        : selectedQuestions.length >= 30
+        ? 30
+        : 15;
+    const resolvedTimeLimit = templateId && this.getAssessmentTemplate(templateId)
+      ? this.getAssessmentTemplate(templateId)!.timeLimitMinutes
+      : rawLimit;
 
-    const assessmentId = `assess-${Math.random().toString(36).substr(2, 9)}`;
+    const assessmentId = makeSecureId("assess");
     const newAssessment: Assessment = {
       id: assessmentId,
       templateId,
@@ -2040,7 +2195,9 @@ class Database {
       })),
       answers: {},
       timeLimitMinutes: resolvedTimeLimit,
-      deadline: deadline || domain?.deadline
+      deadline: templateId && this.getAssessmentTemplate(templateId)
+        ? this.getAssessmentTemplate(templateId)!.deadline
+        : domain?.deadline
     };
 
     this.data.assessments.push(newAssessment);
@@ -2055,14 +2212,44 @@ class Database {
   public submitAssessment(assessmentId: string, studentAnswers: Record<string, string>, autoSubmittedReason?: string): AssessmentResult {
     const assessment = this.getAssessment(assessmentId);
     if (!assessment) {
-      throw new Error("Assessment not found");
+      const err: any = new Error("Assessment not found");
+      err.statusCode = 404;
+      throw err;
+    }
+
+    if (assessment.status === "completed") {
+      const err: any = new Error("This assessment has already been submitted and cannot be modified.");
+      err.statusCode = 409;
+      throw err;
+    }
+
+    // Keep only answers corresponding to real questions on this assessment
+    const validQuestionIds = new Set(assessment.questions.map((q) => q.id));
+    const sanitizedAnswers: Record<string, string> = {};
+    if (studentAnswers && typeof studentAnswers === "object" && !Array.isArray(studentAnswers)) {
+      for (const [qId, val] of Object.entries(studentAnswers)) {
+        if (!validQuestionIds.has(qId)) continue;
+        if (typeof val === "string") {
+          sanitizedAnswers[qId] = val.slice(0, 1000);
+        }
+      }
+    }
+
+    // Enforce server-side timer with a 120-second network grace window
+    let effectiveAutoReason = autoSubmittedReason ? String(autoSubmittedReason).slice(0, 120) : undefined;
+    if (assessment.timeLimitMinutes && assessment.startedAt) {
+      const startedMs = Date.parse(assessment.startedAt);
+      const allowedMs = (assessment.timeLimitMinutes * 60 + 120) * 1000;
+      if (Number.isFinite(startedMs) && Date.now() - startedMs > allowedMs) {
+        effectiveAutoReason = effectiveAutoReason || "time_expired";
+      }
     }
 
     assessment.status = "completed";
     assessment.submittedAt = new Date().toISOString();
-    assessment.answers = studentAnswers;
-    if (autoSubmittedReason) {
-      assessment.autoSubmittedReason = autoSubmittedReason;
+    assessment.answers = sanitizedAnswers;
+    if (effectiveAutoReason) {
+      assessment.autoSubmittedReason = effectiveAutoReason;
     }
 
     let correctCount = 0;
@@ -2070,7 +2257,7 @@ class Database {
     const topicBreakdown: Record<string, { competencyId: string; competencyName: string; correct: number; total: number; percentage: number }> = {};
 
     assessment.questions.forEach(q => {
-      const isCorrect = isAnswerCorrect(q, studentAnswers[q.id]);
+      const isCorrect = isAnswerCorrect(q, sanitizedAnswers[q.id]);
       
       if (isCorrect) {
         correctCount++;
@@ -2103,7 +2290,7 @@ class Database {
       tb.percentage = tb.total > 0 ? Math.round((tb.correct / tb.total) * 100) : 0;
     });
 
-    const resultId = `result-${Math.random().toString(36).substr(2, 9)}`;
+    const resultId = makeSecureId("result");
     const result: AssessmentResult = {
       id: resultId,
       assessmentId,
@@ -2111,8 +2298,8 @@ class Database {
       overallScore,
       completedAt: new Date().toISOString(),
       topicBreakdown,
-      autoSubmittedReason,
-      assessment: assessment // include full assessment with answers revealed for review!
+      autoSubmittedReason: effectiveAutoReason,
+      assessment: assessment // include full assessment with answers revealed for review
     };
 
     this.data.assessmentResults.push(result);
@@ -2216,8 +2403,10 @@ class Database {
     return this.data.recommendations.filter(r => r.studentId === studentId);
   }
 
-  public getStudentAnalysis(): Array<any> {
-    const students = this.data.users.filter(u => u.role === "student");
+  public getStudentAnalysis(allowedStudentIds?: Set<string>): Array<any> {
+    const students = this.data.users.filter(
+      (u) => u.role === "student" && (!allowedStudentIds || allowedStudentIds.has(u.id))
+    );
     return students.map(student => {
       const attempts = (this.data.assessmentResults || []).filter(r => r.studentId === student.id);
       const skillGaps = this.getSkillGaps(student.id);
@@ -2272,11 +2461,11 @@ class Database {
 
   public addMaterial(studentId: string, fileName: string, fileType: string, content: string): Material {
     const newMaterial: Material = {
-      id: `mat-${Math.random().toString(36).substr(2, 9)}`,
+      id: makeSecureId("mat"),
       studentId,
-      fileName,
-      fileType,
-      content,
+      fileName: String(fileName || "Untitled").trim().slice(0, 180),
+      fileType: String(fileType || "text/plain").trim().slice(0, 80),
+      content: String(content || ""),
       processingStatus: "completed",
       createdAt: new Date().toISOString()
     };
@@ -2294,7 +2483,7 @@ class Database {
   }
 
   public createQuiz(studentId: string, materialId: string | undefined, title: string, questions: QuizQuestion[]): Quiz {
-    const quizId = `quiz-${Math.random().toString(36).substr(2, 9)}`;
+    const quizId = makeSecureId("quiz");
     const questionsWithIds = questions.map((q, idx) => ({
       ...q,
       id: `quiz-q-${quizId}-${idx}`,
@@ -2306,7 +2495,7 @@ class Database {
       studentId,
       materialId,
       title,
-      status: "completed",
+      status: "draft",
       createdAt: new Date().toISOString(),
       questions: questionsWithIds
     };
@@ -2328,20 +2517,31 @@ class Database {
     const quiz = this.getQuiz(quizId);
     if (!quiz) throw new Error("Quiz not found");
 
+    const validQuestionIds = new Set(quiz.questions.map((q) => q.id));
+    const sanitizedAnswers: Record<string, string> = {};
+    if (studentAnswers && typeof studentAnswers === "object" && !Array.isArray(studentAnswers)) {
+      for (const [qId, val] of Object.entries(studentAnswers)) {
+        if (validQuestionIds.has(qId) && typeof val === "string") {
+          sanitizedAnswers[qId] = val.slice(0, 1000);
+        }
+      }
+    }
+
     let correctCount = 0;
     quiz.questions.forEach(q => {
-      if (isAnswerCorrect(q, studentAnswers[q.id])) {
+      if (isAnswerCorrect(q, sanitizedAnswers[q.id])) {
         correctCount++;
       }
     });
 
     const score = quiz.questions.length > 0 ? Math.round((correctCount / quiz.questions.length) * 100) : 0;
+    quiz.status = "completed";
     const attempt: QuizAttempt = {
-      id: `attempt-${Math.random().toString(36).substr(2, 9)}`,
+      id: makeSecureId("attempt"),
       quizId,
       studentId,
       score,
-      answers: studentAnswers,
+      answers: sanitizedAnswers,
       startedAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
       completedAt: new Date().toISOString()
     };
@@ -2401,8 +2601,10 @@ class Database {
   }
 
   // User-wise Assessment Reports for Admin & Teachers
-  public getStudentAssessmentReports(): StudentAssessmentReport[] {
-    const students = this.data.users.filter(u => u.role === "student");
+  public getStudentAssessmentReports(allowedStudentIds?: Set<string>): StudentAssessmentReport[] {
+    const students = this.data.users.filter(
+      (u) => u.role === "student" && (!allowedStudentIds || allowedStudentIds.has(u.id))
+    );
     return students.map(student => {
       const studentAssessments = this.data.assessments.filter(a => a.studentId === student.id && a.status === "completed");
       const avg = studentAssessments.length > 0
@@ -2484,7 +2686,7 @@ class Database {
   public addAIGenerationLog(log: Omit<AIGenerationLog, "id" | "createdAt">) {
     this.data.aiGenerationLogs.push({
       ...log,
-      id: `log-${Math.random().toString(36).substr(2, 9)}`,
+      id: makeSecureId("log"),
       createdAt: new Date().toISOString()
     });
     // Keep max 200 logs
@@ -2510,11 +2712,11 @@ class Database {
 
   public createAITutorConversation(studentId: string, title: string, domainId?: string, competencyId?: string): AITutorConversation {
     const newConv: AITutorConversation = {
-      id: `conv-${Math.random().toString(36).substr(2, 9)}`,
+      id: makeSecureId("conv"),
       studentId,
       domainId,
       competencyId,
-      title,
+      title: String(title || "New Study Chat").trim().slice(0, 120),
       createdAt: new Date().toISOString(),
       messages: []
     };
@@ -2527,7 +2729,7 @@ class Database {
     const conv = this.getAITutorConversation(conversationId);
     if (conv) {
       conv.messages.push({
-        id: `msg-${Math.random().toString(36).substr(2, 9)}`,
+        id: makeSecureId("msg"),
         conversationId,
         role,
         content,

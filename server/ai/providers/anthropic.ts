@@ -1,4 +1,5 @@
 import { LLMProvider, GenerateOptions } from "../base";
+import { assertSafeOutboundAiUrl } from "../../security/url";
 import { MockProvider } from "./mock";
 
 export class AnthropicProvider implements LLMProvider {
@@ -23,7 +24,8 @@ export class AnthropicProvider implements LLMProvider {
     }
 
     try {
-      const endpoint = `${this.baseUrl}/messages`;
+      const safeBaseUrl = await assertSafeOutboundAiUrl(this.baseUrl);
+      const endpoint = `${safeBaseUrl}/messages`;
       const res = await fetch(endpoint, {
         method: "POST",
         headers: {
@@ -39,7 +41,9 @@ export class AnthropicProvider implements LLMProvider {
           messages: [
             { role: "user", content: prompt }
           ]
-        })
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
       });
 
       if (!res.ok) {

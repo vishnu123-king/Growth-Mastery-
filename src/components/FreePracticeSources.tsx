@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { FreePracticeSource } from "../types";
 import { apiFetch } from "../lib/api";
+import { toSafeExternalUrl } from "../lib/safeUrl";
 import { 
   Globe, 
   ExternalLink, 
@@ -466,14 +467,18 @@ export const FreePracticeSources: React.FC = () => {
 
                       <div>
                         <h3 className="font-semibold text-[#F3EEE6] text-base leading-snug">
-                          <a
-                            href={source.url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="hover:text-[var(--color-copper)] transition-colors focus:outline-none"
-                          >
-                            {source.name}
-                          </a>
+                          {toSafeExternalUrl(source.url) ? (
+                            <a
+                              href={toSafeExternalUrl(source.url)}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="hover:text-[var(--color-copper)] transition-colors focus:outline-none"
+                            >
+                              {source.name}
+                            </a>
+                          ) : (
+                            <span>{source.name}</span>
+                          )}
                         </h3>
                         <p className="text-xs text-[#78716C] mt-0.5">
                           Maintained by {source.provider}
@@ -517,16 +522,18 @@ export const FreePracticeSources: React.FC = () => {
                         )}
                       </button>
 
-                      <a
-                        href={source.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="btn-copper-primary text-xs"
-                        id={`launch-btn-${source.id}`}
-                      >
-                        <span>Open Sandbox</span>
-                        <ExternalLink size={13} />
-                      </a>
+                      {toSafeExternalUrl(source.url) && (
+                        <a
+                          href={toSafeExternalUrl(source.url)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-copper-primary text-xs"
+                          id={`launch-btn-${source.id}`}
+                        >
+                          <span>Open Sandbox</span>
+                          <ExternalLink size={13} />
+                        </a>
+                      )}
                     </div>
                   </div>
                 );
