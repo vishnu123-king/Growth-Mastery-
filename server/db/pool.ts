@@ -282,6 +282,17 @@ export interface UserAccessStore {
   bootstrapAdmin(authUserId: string): Promise<GmUserAccessRecord>;
   revokeUserSessions?(authUserId: string): Promise<number>;
   deleteAccessRecord?(authUserId: string): Promise<boolean>;
+  listAuthUsers?(): Promise<AuthUserDirectoryRow[]>;
+}
+
+export interface AuthUserDirectoryRow {
+  authUserId: string;
+  name: string;
+  email: string;
+  emailVerified: boolean;
+  createdAt: string;
+  googleLinked: boolean;
+  credentialLinked: boolean;
 }
 
 function resolveDbSslCa(): string | undefined {
@@ -730,6 +741,33 @@ export class PostgresUserAccessStore implements UserAccessStore {
       [authUserId]
     );
     return (res.rowCount || 0) > 0;
+  }
+
+  async listAuthUsers(): Promise<AuthUserDirectoryRow[]> {
+    const pool = this.getPoolFn();
+    const { rows } = await pool.query(
+      `SELECT
+         u.id AS auth_user_id,
+         COALESCE(u.name, '') AS name,
+         COALESCE(u.email, '') AS email,
+         COALESCE(u."emailVerified", FALSE) AS email_verified,
+         u."createdAt" AS created_at,
+         COALESCE(BOOL_OR(a."providerId" = 'google'), FALSE) AS google_linked,
+         COALESCE(BOOL_OR(a."providerId" = 'credential'), FALSE) AS credential_linked
+       FROM better_auth."user" u
+       LEFT JOIN better_auth.account a ON a."userId" = u.id
+       GROUP BY u.id, u.name, u.email, u."emailVerified", u."createdAt"
+       ORDER BY u."createdAt" DESC`
+    );
+    return rows.map((row: any) => ({
+      authUserId: String(row.auth_user_id),
+      name: String(row.name || ""),
+      email: String(row.email || ""),
+      emailVerified: Boolean(row.email_verified),
+      createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
+      googleLinked: Boolean(row.google_linked),
+      credentialLinked: Boolean(row.credential_linked),
+    }));
   }
 }
 

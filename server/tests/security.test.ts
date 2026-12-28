@@ -344,6 +344,19 @@ describe("Security Controls — Authorization, IDOR, Answer Protection & HTTP Ha
       async deleteAccessRecord() {
         return true;
       },
+      async listAuthUsers() {
+        return [
+          {
+            authUserId: "supa-auth-only-1",
+            name: "Supabase Only User",
+            email: "supaonly@example.com",
+            emailVerified: true,
+            createdAt: "2026-12-28T00:00:00.000Z",
+            googleLinked: false,
+            credentialLinked: false,
+          },
+        ];
+      },
     };
 
     const mockMiddlewares = createAuthMiddlewareFactory({
@@ -630,5 +643,14 @@ describe("Security Controls — Authorization, IDOR, Answer Protection & HTTP Ha
     });
     assert.equal(disableRes.status, 200);
     assert.ok(revokedAuthUserIds.includes("sec-student-b"));
+
+    const usersRes = await fetch(`${baseUrl}/api/v1/admin/users`);
+    assert.equal(usersRes.status, 200);
+    const usersList = await usersRes.json();
+    const supaOnly = usersList.find((u: any) => u.id === "supa-auth-only-1");
+    assert.ok(supaOnly, "Expected Supabase-only better_auth user to appear in admin portal");
+    assert.equal(supaOnly.email, "supaonly@example.com");
+    assert.equal(supaOnly.name, "Supabase Only User");
+    assert.equal(supaOnly.googleLinked, false);
   });
 });

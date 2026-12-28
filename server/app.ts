@@ -561,28 +561,68 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
 
   app.get(["/api/v1/users", "/api/v1/admin/users"], requireRole("admin"), async (_req, res) => {
     try {
-      const accessRows = await accessStore.listAll().catch(() => []);
+      const [accessRows, authUsers] = await Promise.all([
+        accessStore.listAll().catch(() => []),
+        accessStore.listAuthUsers ? accessStore.listAuthUsers().catch(() => []) : Promise.resolve([]),
+      ]);
+
       const accessByAnyId = new Map<string, typeof accessRows[number]>();
       for (const row of accessRows) {
         accessByAnyId.set(row.authUserId, row);
         if (row.legacyUserId) accessByAnyId.set(row.legacyUserId, row);
       }
 
-      const dbUsers = db.getAllUsers().map((u) => {
+      const authUserById = new Map<string, typeof authUsers[number]>();
+      for (const au of authUsers) {
+        authUserById.set(au.authUserId, au);
+      }
+
+      const dbUsers: any[] = db.getAllUsers().map((u) => {
         const access = accessByAnyId.get(u.id);
+        const authUser = access ? authUserById.get(access.authUserId) : authUserById.get(u.id);
         return sanitizeUserForClient({
           ...u,
+          name: u.name || authUser?.name || "Authenticated User",
+          email: u.email || authUser?.email || u.id,
           role: access ? access.role : u.role,
           disabled: access ? access.disabled : Boolean(u.disabled),
-          authUserId: access?.authUserId,
+          authUserId: access?.authUserId || authUser?.authUserId,
           legacyUserId: access?.legacyUserId || undefined,
           pendingClaimRole: access?.pendingClaimRole || undefined,
           pendingClaimLegacyId: access?.pendingClaimLegacyId || undefined,
         });
       });
 
-      // Also expose Better Auth users from PostgreSQL not yet materialized in db.json
       const knownIds = new Set(dbUsers.flatMap((u) => [u.id, u.authUserId].filter(Boolean)));
+      const knownEmails = new Set(dbUsers.map((u) => String(u.email || "").trim().toLowerCase()).filter(Boolean));
+
+      // Surface every Better Auth user from Supabase (even if absent from db.json or gm_user_access)
+      for (const au of authUsers) {
+        const access = accessByAnyId.get(au.authUserId);
+        if (knownIds.has(au.authUserId) || (access?.legacyUserId && knownIds.has(access.legacyUserId))) {
+          continue;
+        }
+        // Keep duplicate legacy db.json entries from hiding unlinked OAuth rows unless exact same ID
+        if (au.email && knownEmails.has(au.email.trim().toLowerCase()) && access?.legacyUserId) {
+          continue;
+        }
+        dbUsers.push({
+          id: au.authUserId,
+          authUserId: au.authUserId,
+          email: au.email || au.authUserId,
+          name: au.name || au.email || "Authenticated User",
+          role: access ? access.role : "student",
+          disabled: access ? access.disabled : false,
+          createdAt: au.createdAt,
+          pendingClaimRole: access?.pendingClaimRole || undefined,
+          pendingClaimLegacyId: access?.pendingClaimLegacyId || undefined,
+          googleLinked: au.googleLinked,
+          credentialLinked: au.credentialLinked,
+        });
+        knownIds.add(au.authUserId);
+      }
+
+      // Also expose any remaining gm_user_access rows not present in either db.json or better_auth.user
       for (const row of accessRows) {
         if (!knownIds.has(row.authUserId) && (!row.legacyUserId || !knownIds.has(row.legacyUserId))) {
           dbUsers.push({
@@ -681,12 +721,20 @@ export async function createServerApp(options: CreateServerAppOptions = {}) {
       const nextRole = body.role !== undefined ? normalizeRole(body.role) : undefined;
       const nextDisabled = body.disabled !== undefined ? Boolean(body.disabled) : undefined;
 
-      // Update Better Auth authorization record in public.gm_user_access if found
+      // Update Better Auth authorization record in public.gm_user_access if found (or present in better_auth.user)
       const accessByAuth = await accessStore.getByAuthUserId(targetId).catch(() => null);
       const accessByLegacy = accessByAuth ? null : await accessStore.getByLegacyUserId(targetId).catch(() => null);
-      const targetAccess = accessByAuth || accessByLegacy;
+      let targetAccess = accessByAuth || accessByLegacy;
 
-      if (targetAccess) {
+      if (!targetAccess && accessStore.listAuthUsers) {
+        const authUsers = await accessStore.listAuthUsers().catch(() => []);
+        if (authUsers.some((au) => au.authUserId === targetId)) {
+          targetAccess = await accessStore.updateRoleAndStatus(targetId, {
+            ...(nextRole !== undefined ? { role: nextRole } : {}),
+            ...(nextDisabled !== undefined ? { disabled: nextDisabled } : {}),
+          });
+        }
+      } else if (targetAccess) {
         await accessStore.updateRoleAndStatus(targetAccess.authUserId, {
           ...(nextRole !== undefined ? { role: nextRole } : {}),
           ...(nextDisabled !== undefined ? { disabled: nextDisabled } : {}),
